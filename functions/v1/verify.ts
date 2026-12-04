@@ -1,8 +1,3 @@
-interface Env {
-  STELLAR_NETWORK?: string;
-  STELLAR_RPC_URL?: string;
-}
-
 export const onRequestGet = async () => {
   return new Response(
     JSON.stringify({
