@@ -210,4 +210,5 @@ Tasks in our backlog and issue tracker are tagged with standardized complexity p
 - **Telegram Operator Community**: Join our developer discussion on Telegram via [@VeraOSBot](https://t.me/VeraOSBot).
 - **Issue Tracker**: Use GitHub Issues for bug reports and feature proposals.
 - **Security Inquiries**: Email `security@veraos.network` or submit a private GitHub advisory (see [`SECURITY.md`](./SECURITY.md)).
+- **Code of Conduct**: All participants must follow our [Code of Conduct](./CODE_OF_CONDUCT.md) (Contributor Covenant v2.1). Reports of unacceptable behavior are reviewed promptly and fairly by the maintainers.
 
