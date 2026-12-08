@@ -117,6 +117,19 @@ Always branch off the latest `dev` branch:
 - `test/<suite-name>`: New test coverage, mocks, or acceptance test scenarios.
 - `hotfix/<patch-name>`: Urgent production fixes branched from `main` and backported to `dev`.
 
+### Release Process
+
+Releases are published from tagged commits on `main` (e.g., `v0.2.0`). The `.github/workflows/release.yml` workflow runs automatically whenever a `v*` tag is pushed:
+
+1. **Create the tag** on the release commit:
+   ```bash
+   git tag v0.2.0
+   git push origin v0.2.0
+   ```
+2. **Quality gates**: the workflow installs dependencies and runs `npm test`, `npx tsc -b`, and `npm run build` on Node 22. The release is published only if all gates pass.
+3. **Release notes**: GitHub-generated notes summarize the merged PRs since the previous tag.
+4. **Assets**: the production build (`dist/`) is attached as a versioned zip archive.
+
 ```bash
 # Ensure you are on the latest dev branch
 git checkout dev
