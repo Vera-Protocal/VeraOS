@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import dns from "node:dns";
+import { StrKey } from "@stellar/stellar-sdk";
 import { TelegramUpdateSchema } from "../types/schemas.js";
 import type { VerificationRecord } from "../types/domain.js";
 import { aiService } from "../ai/aiService.js";
@@ -596,6 +597,8 @@ export class VeraTelegramBot {
       case "/explain":
       case "/ask":
         return this.handleExplainCommand(chatId, userId, arg);
+      case "/balance":
+        return this.handleBalanceCommand(chatId, arg);
       default:
         // Ignore unhandled commands
         return { handled: false };
@@ -631,6 +634,7 @@ export class VeraTelegramBot {
       "/explain <verification_id>\nAI explanation of verification\n\n" +
       "/correct <verification_id>\nRequest correction\n\n" +
       "/resubmit <verification_id>\nRun verification again\n\n" +
+      "/balance <stellar_public_key> [testnet|mainnet]\nCheck Stellar XLM/USDC balances\n\n" +
       "/help\nShow this help";
 
     await this.sendMessage(chatId, reply);
@@ -1149,6 +1153,143 @@ export class VeraTelegramBot {
       const reply = "⚠️ Verification unavailable\n\nVeraOS could not generate an explanation.\n\nPlease try again shortly.";
       await this.sendMessage(chatId, reply);
       return { handled: true, reply };
+    }
+  }
+
+  // --- Command: /balance ---
+  private async handleBalanceCommand(chatId: number, arg: string): Promise<{ handled: boolean; reply: string }> {
+    const parts = arg.trim().split(/\s+/).filter(Boolean);
+    const publicKey = parts[0]?.trim();
+    const rawNetwork = parts[1]?.trim().toLowerCase();
+
+    if (!publicKey) {
+      const reply =
+        "⚠️ Usage: /balance <stellar_public_key> [testnet|mainnet]\n" +
+        "Example: /balance GCEYAUYCI3WTE5GOD7CDLRJQPATQCLHMXY4Q3CEQ64RP5SVDWPFF5L2L";
+      await this.sendMessage(chatId, reply);
+      return { handled: true, reply };
+    }
+
+    if (!StrKey.isValidEd25519PublicKey(publicKey)) {
+      const reply =
+        `⚠️ Invalid Stellar public key: ${publicKey}\n\n` +
+        "Please provide a valid 56-character Stellar G... public key.";
+      await this.sendMessage(chatId, reply);
+      return { handled: true, reply };
+    }
+
+    const defaultNetwork = (process.env.STELLAR_NETWORK || "testnet").trim().toLowerCase();
+    const selectedNetwork = rawNetwork || (defaultNetwork === "mainnet" || defaultNetwork === "public" ? "mainnet" : "testnet");
+
+    if (selectedNetwork !== "testnet" && selectedNetwork !== "mainnet" && selectedNetwork !== "public") {
+      const reply = `⚠️ Unsupported network: ${parts[1]}\n\nUse "testnet" or "mainnet".`;
+      await this.sendMessage(chatId, reply);
+      return { handled: true, reply };
+    }
+
+    const isMainnet = selectedNetwork === "mainnet" || selectedNetwork === "public";
+    const networkLabel = isMainnet ? "Stellar Mainnet" : "Stellar Testnet";
+    const explorerSegment = isMainnet ? "public" : "testnet";
+    const horizonUrl = (
+      isMainnet
+        ? process.env.STELLAR_MAINNET_HORIZON_URL || "https://horizon.stellar.org"
+        : process.env.STELLAR_HORIZON_URL || "https://horizon-testnet.stellar.org"
+    ).replace(/\/+$/, "");
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 5000);
+
+    try {
+      const res = await fetch(`${horizonUrl}/accounts/${encodeURIComponent(publicKey)}`, {
+        signal: controller.signal,
+      });
+
+      if (res.status === 404) {
+        const reply =
+          `⚠️ Account not found on ${networkLabel}\n\n` +
+          `Account:\n${publicKey}\n\n` +
+          `This account may be unfunded or inactive on ${networkLabel}.`;
+        await this.sendMessage(chatId, reply);
+        return { handled: true, reply };
+      }
+
+      if (!res.ok) {
+        const reply =
+          `⚠️ Horizon lookup unavailable\n\n` +
+          `Could not fetch balances for ${publicKey} on ${networkLabel} (HTTP ${res.status}).`;
+        await this.sendMessage(chatId, reply);
+        return { handled: true, reply };
+      }
+
+      const data = (await res.json()) as {
+        account_id?: string;
+        balances?: Array<{
+          asset_type: string;
+          asset_code?: string;
+          asset_issuer?: string;
+          balance: string;
+        }>;
+      };
+
+      const balances = Array.isArray(data.balances) ? data.balances : [];
+      const nativeEntry = balances.find((b) => b.asset_type === "native");
+      const xlmBalance = nativeEntry ? Number.parseFloat(nativeEntry.balance) : 0;
+      const formattedXlm = Number.isFinite(xlmBalance) ? xlmBalance.toFixed(2) : "0.00";
+
+      const usdcEntries = balances.filter((b) => b.asset_code?.toUpperCase() === "USDC");
+      const hasUsdcTrustline = usdcEntries.length > 0;
+      const usdcTotal = usdcEntries.reduce((sum, entry) => {
+        const parsed = Number.parseFloat(entry.balance);
+        return sum + (Number.isFinite(parsed) ? parsed : 0);
+      }, 0);
+      const usdcLine = hasUsdcTrustline
+        ? `${usdcTotal.toFixed(2)} USDC`
+        : "0.00 USDC (no trustline)";
+
+      const otherAssets = balances
+        .filter(
+          (b) =>
+            b.asset_type !== "native" &&
+            b.asset_type !== "liquidity_pool_shares" &&
+            b.asset_code &&
+            b.asset_code.toUpperCase() !== "USDC"
+        )
+        .map((b) => {
+          const val = Number.parseFloat(b.balance);
+          const formatted = Number.isFinite(val) ? val.toFixed(2) : b.balance;
+          return `• ${b.asset_code}: ${formatted} ${b.asset_code}`;
+        });
+
+      let reply =
+        `💰 Stellar Account Balance\n\n` +
+        `Network:\n${networkLabel}\n\n` +
+        `Account:\n${data.account_id || publicKey}\n\n` +
+        `Balances:\n` +
+        `• XLM: ${formattedXlm} XLM\n` +
+        `• USDC: ${usdcLine}`;
+
+      if (otherAssets.length > 0) {
+        reply += `\n${otherAssets.join("\n")}`;
+      }
+
+      const explorerUrl = `https://stellar.expert/explorer/${explorerSegment}/account/${publicKey}`;
+      const keyboard: InlineKeyboardMarkup = {
+        inline_keyboard: [
+          [{ text: "View on Stellar Explorer", url: explorerUrl }],
+        ],
+      };
+
+      await this.sendMessage(chatId, reply, keyboard);
+      return { handled: true, reply };
+    } catch {
+      const reply =
+        `⚠️ Horizon lookup unavailable\n\n` +
+        `Could not reach ${networkLabel} Horizon for ${publicKey}.\n\n` +
+        `Please try again shortly.`;
+      await this.sendMessage(chatId, reply);
+      return { handled: true, reply };
+    } finally {
+      clearTimeout(timeoutId);
     }
   }
 
