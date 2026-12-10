@@ -124,3 +124,26 @@ curl -X POST "https://api.telegram.org/bot8989264156:AAGOcGNgV83w3rt5jIMpq-kErxd
      https://t.me/VeraOS_Layer_bot?start=invite_VERA-OFFICIAL
      ```
    - Send `/verify` or test a task verification.
+
+---
+
+## 5. Security Headers (`Content-Security-Policy` & `Permissions-Policy`)
+
+`vercel.json` attaches defense-in-depth HTTP security headers to all routes (`/(.*)`):
+
+| Header | Policy Summary |
+|---|---|
+| `Content-Security-Policy` | Restricts scripts, frames, connections, and assets to trusted origins (`'self'`, Google Identity Services, Google Fonts, Supabase, and Stellar Horizon / Soroban RPC) while disabling plugins (`object-src 'none'`) and clickjacking (`frame-ancestors 'none'`). |
+| `Permissions-Policy` | Disables unused browser capabilities (`camera=()`, `microphone=()`, `geolocation=()`, `payment=()`, `usb=()`, `interest-cohort=()`). |
+| `X-Frame-Options` | `DENY` |
+| `X-Content-Type-Options` | `nosniff` |
+| `Referrer-Policy` | `strict-origin-when-cross-origin` |
+
+### Allowed CSP Origins
+
+- **Google Fonts & Material Symbols**: `https://fonts.googleapis.com` (`style-src`) and `https://fonts.gstatic.com` (`font-src`).
+- **Google OAuth / Identity Services**: `https://accounts.google.com/gsi/client` (`script-src`), `https://accounts.google.com/gsi/style` (`style-src`), `https://accounts.google.com` (`frame-src`, `connect-src`), and `https://oauth2.googleapis.com` (`connect-src`).
+- **Supabase Auth & Realtime**: `https://*.supabase.co` and `wss://*.supabase.co` (`connect-src`).
+- **Stellar Horizon & Soroban RPC**: `https://horizon-testnet.stellar.org`, `https://horizon.stellar.org`, `https://soroban-testnet.stellar.org`, and `https://mainnet.sorobanrpc.com` (`connect-src`).
+- **Stellar.Expert Explorer Links**: Standard `<a target="_blank" rel="noopener noreferrer">` external navigation links are unaffected by `frame-src`/`connect-src`.
+
