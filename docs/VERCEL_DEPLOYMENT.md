@@ -57,6 +57,7 @@ Under **Environment Variables**, add the following keys:
 | `STELLAR_RPC_URL` | `https://soroban-testnet.stellar.org` | Live Soroban smart contract RPC |
 | `TELEGRAM_BOT_TOKEN` | `8989264156:AAGOcGNgV83w3rt5jIMpq-kErxdCHAK-P2c` | Authentication token for `@VeraOS_Layer_bot` |
 | `TELEGRAM_MODE` | `webhook` | Enables serverless webhook processing |
+| `TELEGRAM_WEBHOOK_SECRET` | *(32+ char random secret)* | **Required in production webhook mode.** Validated against the `X-Telegram-Bot-Api-Secret-Token` header; requests with a missing or invalid token are rejected with `403 Forbidden`. |
 | `GEMINI_API_KEY` | *(Your Gemini API Key)* | Natural language extraction & audit analysis |
 | `NODE_VERSION` | `20` | LTS Node runtime |
 
@@ -88,7 +89,7 @@ You should see:
 ```bash
 curl -X POST "https://api.telegram.org/bot8989264156:AAGOcGNgV83w3rt5jIMpq-kErxdCHAK-P2c/setWebhook" \
   -H "Content-Type: application/json" \
-  -d '{"url": "https://YOUR_VERCEL_DOMAIN/telegram/webhook", "drop_pending_updates": true}'
+  -d '{"url": "https://YOUR_VERCEL_DOMAIN/telegram/webhook", "secret_token": "YOUR_TELEGRAM_WEBHOOK_SECRET", "drop_pending_updates": true}'
 ```
 
 ---
