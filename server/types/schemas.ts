@@ -4,6 +4,27 @@ import { z } from "zod";
  * Zod schema for POST /v1/verify
  * Accepts standard { task, worker: { output } } as well as legacy/compat { taskSpec, workerOutput }.
  */
+export const LogArtifactEntrySchema = z.object({
+  id: z.string().min(1),
+  amount: z.union([z.number(), z.string()]),
+  status: z.string().min(1),
+  currency: z.string().optional(),
+  customer: z.string().optional(),
+  timestamp: z.string().optional(),
+  code: z.number().optional(),
+  reason: z.string().optional(),
+});
+
+export const WorkerArtifactsSchema = z.union([
+  z.string().min(1),
+  z.array(LogArtifactEntrySchema),
+  z.object({
+    format: z.enum(["csv", "json"]).optional(),
+    content: z.string().optional(),
+    rows: z.array(LogArtifactEntrySchema).optional(),
+  }),
+]);
+
 export const VerificationRequestSchema = z
   .object({
     task: z.string().min(1, "Task description cannot be empty").optional(),
@@ -35,6 +56,7 @@ export const VerificationRequestSchema = z
         }),
       ])
       .optional(),
+    workerArtifacts: WorkerArtifactsSchema.optional(),
     telegramUserId: z.union([z.number(), z.string()]).optional(),
     telegramChatId: z.union([z.number(), z.string()]).optional(),
     options: z
@@ -118,6 +140,7 @@ export function normalizeVerificationRequest(data: VerificationRequestInput) {
       name: workerName,
       output: output.trim(),
     },
+    workerArtifacts: data.workerArtifacts,
     telegramUserId: data.telegramUserId,
     telegramChatId: data.telegramChatId,
     options: data.options,
