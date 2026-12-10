@@ -122,9 +122,12 @@ export class RequirementExtractor {
       const amount = parseFloat(paymentMatch[1]);
       const token = paymentMatch[2].toUpperCase();
 
+      const issuerMatch = trimmed.match(/\b(?:from\s+)?(?:asset\s+)?issuer\s*:?\s*([G][A-Z0-9]{55})\b/i);
+      const issuer = issuerMatch ? issuerMatch[1] : undefined;
+
       const recipMatch =
         trimmed.match(/\b(?:recipient|to)\s+([G][A-Z0-9]{55}|0x[a-fA-F0-9]{40})\b/i) ||
-        trimmed.match(/\b([G][A-Z0-9]{55})\b/);
+        (!issuer ? trimmed.match(/\b([G][A-Z0-9]{55})\b/) : null);
       const recipient = recipMatch ? recipMatch[1] : undefined;
 
       requirements.push({
@@ -138,6 +141,7 @@ export class RequirementExtractor {
           amount,
           token,
           ...(recipient ? { recipient } : {}),
+          ...(issuer ? { issuer } : {}),
         },
         status: "pending",
       });

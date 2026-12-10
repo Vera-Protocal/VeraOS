@@ -2,6 +2,55 @@ import { TransactionBuilder, Networks, type Operation } from "@stellar/stellar-s
 import type { Requirement, WorkerClaim, Evidence } from "../../types/domain.js";
 import type { EvidenceProvider, EvidenceResult, VerificationContext } from "./provider.js";
 
+
+export const KNOWN_STELLAR_ASSET_ISSUERS: Record<string, string[]> = {
+  USDC: [
+    "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5", // Circle Stellar Testnet USDC
+    "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN", // Circle Stellar Mainnet USDC
+    "GDGTPLGTMMSO5LHEAJ5FWY72QKHTK5URJUVD4YH7MPQYCSP72O3OFTM3", // VeraOS Stellar Testnet benchmark USDC issuer
+  ],
+};
+
+export function isAuthorizedStellarAssetIssuer(
+  assetCode: string,
+  observedIssuer?: string,
+  expectedIssuer?: string
+): { valid: boolean; reason?: string } {
+  const code = assetCode.toUpperCase();
+  if (code === "XLM" || code === "NATIVE") {
+    return { valid: true };
+  }
+
+  if (expectedIssuer) {
+    if (!observedIssuer) {
+      return {
+        valid: false,
+        reason: `Missing asset issuer on Stellar: Expected ${code} issued by ${expectedIssuer}`,
+      };
+    }
+    if (observedIssuer.toUpperCase() !== expectedIssuer.toUpperCase()) {
+      return {
+        valid: false,
+        reason: `Spoofed or unauthorized ${code} asset issuer: Expected ${expectedIssuer}, observed ${observedIssuer}`,
+      };
+    }
+    return { valid: true };
+  }
+
+  const knownIssuers = KNOWN_STELLAR_ASSET_ISSUERS[code];
+  if (knownIssuers && observedIssuer) {
+    const matched = knownIssuers.some((iss) => iss.toUpperCase() === observedIssuer.toUpperCase());
+    if (!matched) {
+      return {
+        valid: false,
+        reason: `Unauthorized ${code} asset issuer ${observedIssuer}: not in trusted anchor registry (${knownIssuers.join(", ")})`,
+      };
+    }
+  }
+
+  return { valid: true };
+}
+
 export interface StellarRpcTransactionData {
   hash: string;
   exists: boolean;
@@ -26,6 +75,8 @@ export interface StellarPaymentVerification {
   sourceAccount?: string;
   destinationAccount?: string;
   assetCode: string;
+  assetIssuer?: string;
+  trustlineAuthorized?: boolean;
   amount: number;
   difference: number;
   ledger?: number;
@@ -60,7 +111,8 @@ export interface IStellarEvidenceProvider extends EvidenceProvider {
     hash: string,
     expectedAmount: number,
     expectedToken: string,
-    expectedRecipient?: string
+    expectedRecipient?: string,
+    expectedIssuer?: string
   ): Promise<StellarPaymentVerification>;
   verifyTrade(
     hash: string,
@@ -189,6 +241,7 @@ export class StellarRpcProvider implements IStellarEvidenceProvider {
         sourceAccount: mock.sourceAccount || "GA2SOFSTFQWU2XIETN6DIGSYCYERV5LFS46IUMIAQQQETTRLDAUBGEQD",
         destinationAccount: mock.destinationAccount,
         assetCode: mock.assetCode || "USDC",
+        assetIssuer: mock.assetIssuer,
         amount: mock.amount,
         ledger: mock.ledger || 4688142,
         ledgerTimestamp: mock.ledgerTimestamp || new Date().toISOString(),
@@ -402,7 +455,8 @@ export class StellarRpcProvider implements IStellarEvidenceProvider {
     hash: string,
     expectedAmount: number,
     expectedToken: string,
-    expectedRecipient?: string
+    expectedRecipient?: string,
+    expectedIssuer?: string
   ): Promise<StellarPaymentVerification> {
     const cleanHash = this.normalizeHash(hash);
     const explorerUrl = `https://stellar.expert/explorer/testnet/tx/${cleanHash}`;
@@ -443,6 +497,46 @@ export class StellarRpcProvider implements IStellarEvidenceProvider {
         };
       }
 
+      if (mock.trustlineAuthorized === false) {
+        return {
+          exists: true,
+          successful: false,
+          sourceAccount: mock.sourceAccount,
+          destinationAccount: mock.destinationAccount,
+          assetCode: mock.assetCode || expectedToken,
+          assetIssuer: mock.assetIssuer,
+          trustlineAuthorized: false,
+          amount: observedAmount,
+          difference: diff,
+          ledgerTimestamp: mock.ledgerTimestamp || new Date().toISOString(),
+          explorerUrl,
+          failureReason: `Trustline authorization failed for ${mock.assetCode || expectedToken}`,
+          explanation: `Trustline is not authorized for ${mock.assetCode || expectedToken} on destination account.`,
+        };
+      }
+
+      const mockIssuerCheck = isAuthorizedStellarAssetIssuer(
+        mock.assetCode || expectedToken,
+        mock.assetIssuer,
+        expectedIssuer
+      );
+      if (!mockIssuerCheck.valid) {
+        return {
+          exists: true,
+          successful: false,
+          sourceAccount: mock.sourceAccount,
+          destinationAccount: mock.destinationAccount,
+          assetCode: mock.assetCode || expectedToken,
+          assetIssuer: mock.assetIssuer,
+          amount: observedAmount,
+          difference: diff,
+          ledgerTimestamp: mock.ledgerTimestamp || new Date().toISOString(),
+          explorerUrl,
+          failureReason: mockIssuerCheck.reason,
+          explanation: mockIssuerCheck.reason || "Unauthorized asset issuer",
+        };
+      }
+
       const isPass = (mock.successful ?? true) && observedAmount >= expectedAmount;
       return {
         exists: true,
@@ -450,6 +544,8 @@ export class StellarRpcProvider implements IStellarEvidenceProvider {
         sourceAccount: mock.sourceAccount,
         destinationAccount: mock.destinationAccount,
         assetCode: mock.assetCode || expectedToken,
+        assetIssuer: mock.assetIssuer,
+        trustlineAuthorized: mock.trustlineAuthorized ?? true,
         amount: observedAmount,
         difference: diff,
         ledgerTimestamp: mock.ledgerTimestamp || new Date().toISOString(),
@@ -515,6 +611,27 @@ export class StellarRpcProvider implements IStellarEvidenceProvider {
       };
     }
 
+    // Validate asset issuer against expectedIssuer or known anchor registry
+    const liveIssuerCheck = isAuthorizedStellarAssetIssuer(observedAsset, tx.assetIssuer, expectedIssuer);
+    if (!liveIssuerCheck.valid) {
+      return {
+        exists: true,
+        successful: false,
+        sourceAccount: tx.sourceAccount,
+        destinationAccount: tx.destinationAccount,
+        assetCode: observedAsset,
+        assetIssuer: tx.assetIssuer,
+        amount: observedAmount,
+        difference: diff,
+        ledger: tx.ledger,
+        ledgerTimestamp: tx.ledgerTimestamp,
+        rawOperation: tx.rawOperation,
+        explorerUrl,
+        failureReason: liveIssuerCheck.reason,
+        explanation: liveIssuerCheck.reason || "Unauthorized asset issuer",
+      };
+    }
+
     const isMatch = observedAmount >= expectedAmount;
     const explanation = `Expected: ${expectedAmount} ${expectedToken}\nObserved: ${observedAmount} ${observedAsset}\nDifference: ${diffStr} ${expectedToken}`;
 
@@ -524,6 +641,8 @@ export class StellarRpcProvider implements IStellarEvidenceProvider {
       sourceAccount: tx.sourceAccount,
       destinationAccount: tx.destinationAccount,
       assetCode: observedAsset,
+      assetIssuer: tx.assetIssuer,
+      trustlineAuthorized: true,
       amount: observedAmount,
       difference: diff,
       ledger: tx.ledger,
@@ -751,10 +870,11 @@ export class StellarRpcProvider implements IStellarEvidenceProvider {
       const txHashClaim = claims.find((c) => c.value && typeof (c.value as { txHash?: string }).txHash === "string");
       const txHash = (txHashClaim?.value as { txHash?: string })?.txHash;
 
-      const expectedReq = requirement.expected as { amount?: number; token?: string; recipient?: string } | undefined;
+      const expectedReq = requirement.expected as { amount?: number; token?: string; recipient?: string; issuer?: string } | undefined;
       const expectedAmount = expectedReq?.amount ?? (paymentClaim?.value as { amount?: number })?.amount ?? 0;
       const expectedToken = expectedReq?.token ?? (paymentClaim?.value as { token?: string })?.token ?? "USDC";
       const expectedRecipient = expectedReq?.recipient;
+      const expectedIssuer = expectedReq?.issuer;
 
       if (!txHash) {
         return {
@@ -766,7 +886,7 @@ export class StellarRpcProvider implements IStellarEvidenceProvider {
         };
       }
 
-      const verification = await this.verifyPayment(txHash, expectedAmount, expectedToken, expectedRecipient);
+      const verification = await this.verifyPayment(txHash, expectedAmount, expectedToken, expectedRecipient, expectedIssuer);
 
       evidenceItems.push({
         id: `ev_stellar_rpc_${requirement.id}`,
