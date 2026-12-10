@@ -13,6 +13,7 @@ import {
 } from "../types/schemas.js";
 import { defaultVeraDb } from "../db/database.js";
 import { AuthService } from "../auth/authService.js";
+import { openApiDocument } from "./openapi.js";
 
 try {
   process.loadEnvFile?.();
@@ -131,7 +132,8 @@ export async function handleApiRequest(
   const isAuth = pathname.startsWith("/v1/auth");
   const isInvite = pathname.startsWith("/v1/invite");
   const isAgent = pathname.startsWith("/v1/agents");
-  if (!isVerify && !isWebhook && !isHealth && !isAuth && !isInvite && !isAgent) {
+  const isOpenApi = pathname === "/v1/openapi.json";
+  if (!isVerify && !isWebhook && !isHealth && !isAuth && !isInvite && !isAgent && !isOpenApi) {
     return false;
   }
 
@@ -566,6 +568,18 @@ export async function handleApiRequest(
         sendJson(res, 500, { error: err?.message || "Delete failed" });
         return true;
       }
+    }
+
+    // ----------------------------------------------------
+    // GET /v1/openapi.json
+    // ----------------------------------------------------
+    if (pathname === "/v1/openapi.json") {
+      if (req.method === "GET") {
+        sendJson(res, 200, openApiDocument);
+        return true;
+      }
+      sendJson(res, 405, { error: "Method Not Allowed" });
+      return true;
     }
 
     // ----------------------------------------------------
