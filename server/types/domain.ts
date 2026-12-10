@@ -102,6 +102,81 @@ export interface RemediationPacket {
   directives: RemediationDirective[];
 }
 
+export interface AiTelemetry {
+  provider: "gemini" | "openai" | "deterministic";
+  model: string;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  aiLatencyMs: number;
+  recordedAt: string;
+}
+
+export interface VerificationAttempt {
+  attemptNumber: number;
+  timestamp: string;
+  status: "PENDING" | "RUNNING" | "PASSED" | "FAILED" | "UNVERIFIED" | "ERROR";
+  summary: string;
+  detailedReason: string;
+  aiTelemetry?: AiTelemetry;
+  workerClaims: Array<{
+    id: string;
+    requirementId?: string;
+    title: string;
+    statement: string;
+    source: "WORKER_OUTPUT";
+    timestamp: string;
+    status: "UNVERIFIED" | "CORROBORATED" | "CONFLICT";
+    details?: Record<string, string | number | boolean>;
+  }>;
+  invariants: Array<{
+    id: string;
+    name: string;
+    category: "cardinality" | "ecosystem" | "threshold" | "payment" | "custom";
+    description: string;
+    expected: string;
+    actual?: string;
+    delta?: string;
+    status: "PASSED" | "FAILED" | "UNVERIFIED";
+    latencyMs?: number;
+    oracleProof?: {
+      source: string;
+      proofId: string;
+      verified: boolean;
+    };
+    details?: Record<string, unknown>;
+  }>;
+  evidence: Array<{
+    id: string;
+    requirementId: string;
+    type: "ONCHAIN" | "WEB_ORACLE" | "TRACE_AUDIT" | "DETERMINISTIC";
+    title: string;
+    provider: string;
+    proofType: string;
+    independent: boolean;
+    status: "CONFIRMED" | "REJECTED" | "UNAVAILABLE" | "PENDING";
+    data: Record<string, string | number | boolean>;
+    proofHash?: string;
+    explorerUrl?: string;
+    isMock: boolean;
+    timestamp: string;
+  }>;
+  remediationDirectives?: Array<{
+    id: string;
+    invariantId: string;
+    action: "REPLACE_TARGET" | "EXECUTE_SUPPLEMENTAL_TRANSFER" | "RETRY_WITH_PROOF";
+    target?: string;
+    reason: string;
+    suggestedAlternatives?: string[];
+    requiredDelta?: number | string;
+    tokenContract?: string;
+    mandatory: boolean;
+  }>;
+  rawTraceJson?: string;
+  easUid?: string;
+  blockNumber?: number;
+}
+
 export interface VerificationRequest {
   task: string;
   worker: {
@@ -115,6 +190,7 @@ export interface VerificationRequest {
     evidenceSources?: string[];
     maxAttempts?: number;
     webhookUrl?: string;
+    aiTelemetry?: AiTelemetry;
   };
 }
 
@@ -150,67 +226,6 @@ export interface VerificationRecord {
   status?: "PENDING" | "RUNNING" | "PASSED" | "FAILED" | "UNVERIFIED" | "ERROR";
   quorum?: string;
   latencyMs?: number;
-  attempts?: Array<{
-    attemptNumber: number;
-    timestamp: string;
-    status: "PENDING" | "RUNNING" | "PASSED" | "FAILED" | "UNVERIFIED" | "ERROR";
-    summary: string;
-    detailedReason: string;
-    workerClaims: Array<{
-      id: string;
-      requirementId?: string;
-      title: string;
-      statement: string;
-      source: "WORKER_OUTPUT";
-      timestamp: string;
-      status: "UNVERIFIED" | "CORROBORATED" | "CONFLICT";
-      details?: Record<string, string | number | boolean>;
-    }>;
-    invariants: Array<{
-      id: string;
-      name: string;
-      category: "cardinality" | "ecosystem" | "threshold" | "payment" | "custom";
-      description: string;
-      expected: string;
-      actual?: string;
-      delta?: string;
-      status: "PASSED" | "FAILED" | "UNVERIFIED";
-      latencyMs?: number;
-      oracleProof?: {
-        source: string;
-        proofId: string;
-        verified: boolean;
-      };
-      details?: Record<string, unknown>;
-    }>;
-    evidence: Array<{
-      id: string;
-      requirementId: string;
-      type: "ONCHAIN" | "WEB_ORACLE" | "TRACE_AUDIT" | "DETERMINISTIC";
-      title: string;
-      provider: string;
-      proofType: string;
-      independent: boolean;
-      status: "CONFIRMED" | "REJECTED" | "UNAVAILABLE" | "PENDING";
-      data: Record<string, string | number | boolean>;
-      proofHash?: string;
-      explorerUrl?: string;
-      isMock: boolean;
-      timestamp: string;
-    }>;
-    remediationDirectives?: Array<{
-      id: string;
-      invariantId: string;
-      action: "REPLACE_TARGET" | "EXECUTE_SUPPLEMENTAL_TRANSFER" | "RETRY_WITH_PROOF";
-      target?: string;
-      reason: string;
-      suggestedAlternatives?: string[];
-      requiredDelta?: number | string;
-      tokenContract?: string;
-      mandatory: boolean;
-    }>;
-    rawTraceJson?: string;
-    easUid?: string;
-    blockNumber?: number;
-  }>;
+  aiTelemetry?: AiTelemetry;
+  attempts?: VerificationAttempt[];
 }

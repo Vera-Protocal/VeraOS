@@ -12,6 +12,7 @@ import { checkEngine } from "./checkEngine.js";
 import { verdictEngine } from "./verdictEngine.js";
 import { remediationEngine } from "./remediationEngine.js";
 import type { VerificationContext } from "./evidenceProviders/provider.js";
+import { aiService } from "../ai/aiService.js";
 
 
 
@@ -166,6 +167,8 @@ export class VerificationPipeline {
       mandatory: true,
     }));
 
+    const aiTelemetry = request.options?.aiTelemetry ?? aiService.getLastTelemetry() ?? undefined;
+
     const record: VerificationRecord = {
       id: verificationId,
       task: request.task,
@@ -198,6 +201,7 @@ export class VerificationPipeline {
       status: uiStatus,
       quorum: "Stellar Horizon + Deterministic Kernel",
       latencyMs: 18,
+      aiTelemetry,
       attempts: [
         {
           attemptNumber: attempt,
@@ -205,6 +209,7 @@ export class VerificationPipeline {
           status: uiStatus,
           summary: verdict.summary,
           detailedReason: verdict.failureReasons.join(" | ") || verdict.summary,
+          aiTelemetry,
           workerClaims: uiClaims,
           invariants: uiInvariants,
           evidence: uiEvidence,
