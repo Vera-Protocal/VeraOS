@@ -8,6 +8,7 @@ export interface StellarRpcTransactionData {
   successful: boolean;
   sourceAccount?: string;
   destinationAccount?: string;
+  destinationMuxedAccount?: string;
   assetCode?: string;
   assetIssuer?: string;
   amount?: number;
@@ -15,6 +16,7 @@ export interface StellarRpcTransactionData {
   ledgerTimestamp?: string;
   feeCharged?: string;
   memo?: string;
+  memoType?: string;
   operationType?: string;
   rawOperation?: unknown;
   failureReason?: string;
@@ -25,6 +27,9 @@ export interface StellarPaymentVerification {
   successful: boolean;
   sourceAccount?: string;
   destinationAccount?: string;
+  destinationMuxedAccount?: string;
+  memo?: string;
+  memoType?: string;
   assetCode: string;
   amount: number;
   difference: number;
@@ -60,7 +65,8 @@ export interface IStellarEvidenceProvider extends EvidenceProvider {
     hash: string,
     expectedAmount: number,
     expectedToken: string,
-    expectedRecipient?: string
+    expectedRecipient?: string,
+    expectedMemo?: string
   ): Promise<StellarPaymentVerification>;
   verifyTrade(
     hash: string,
@@ -188,6 +194,9 @@ export class StellarRpcProvider implements IStellarEvidenceProvider {
         successful: mock.successful ?? true,
         sourceAccount: mock.sourceAccount || "GA2SOFSTFQWU2XIETN6DIGSYCYERV5LFS46IUMIAQQQETTRLDAUBGEQD",
         destinationAccount: mock.destinationAccount,
+        destinationMuxedAccount: mock.destinationMuxedAccount,
+        memo: mock.memo,
+        memoType: mock.memoType,
         assetCode: mock.assetCode || "USDC",
         amount: mock.amount,
         ledger: mock.ledger || 4688142,
@@ -269,17 +278,30 @@ export class StellarRpcProvider implements IStellarEvidenceProvider {
             }
           }
 
+          const rawMemoVal = tx.memo?.value;
+          const memoStr =
+            typeof rawMemoVal === "string"
+              ? rawMemoVal
+              : Buffer.isBuffer(rawMemoVal)
+              ? rawMemoVal.toString("utf-8")
+              : undefined;
+          const destinationMuxedAccount =
+            destinationAccount && destinationAccount.startsWith("M") ? destinationAccount : undefined;
+
           return {
             hash: cleanHash,
             exists: true,
             successful,
             sourceAccount,
             destinationAccount,
+            destinationMuxedAccount,
             assetCode,
             assetIssuer,
             amount,
             ledger: res.ledger,
             ledgerTimestamp: res.createdAt,
+            memo: memoStr,
+            memoType: tx.memo?.type,
             operationType,
             rawOperation,
           };
@@ -309,11 +331,13 @@ export class StellarRpcProvider implements IStellarEvidenceProvider {
         source_account: string;
         fee_charged: string;
         memo?: string;
+        memo_type?: string;
       };
 
       // Fetch operations for details
       const opRes = await fetch(`${this.horizonUrl}/transactions/${cleanHash}/operations`);
       let destinationAccount: string | undefined;
+      let destinationMuxedAccount: string | undefined;
       let assetCode = "XLM";
       let assetIssuer: string | undefined;
       let amount: number | undefined;
@@ -326,6 +350,7 @@ export class StellarRpcProvider implements IStellarEvidenceProvider {
             records?: Array<{
               type: string;
               to?: string;
+              to_muxed?: string;
               from?: string;
               amount?: string;
               asset_code?: string;
@@ -339,6 +364,7 @@ export class StellarRpcProvider implements IStellarEvidenceProvider {
           operationType = record.type;
           rawOperation = record;
           destinationAccount = record.to;
+          destinationMuxedAccount = record.to_muxed;
           if (record.amount) amount = parseFloat(record.amount);
           assetCode = record.asset_type === "native" ? "XLM" : record.asset_code || "USDC";
           assetIssuer = record.asset_issuer;
@@ -351,6 +377,7 @@ export class StellarRpcProvider implements IStellarEvidenceProvider {
         successful: txData.successful,
         sourceAccount: txData.source_account,
         destinationAccount,
+        destinationMuxedAccount,
         assetCode,
         assetIssuer,
         amount,
@@ -358,6 +385,7 @@ export class StellarRpcProvider implements IStellarEvidenceProvider {
         ledgerTimestamp: txData.created_at,
         feeCharged: txData.fee_charged,
         memo: txData.memo,
+        memoType: txData.memo_type,
         operationType,
         rawOperation,
       };
@@ -402,7 +430,8 @@ export class StellarRpcProvider implements IStellarEvidenceProvider {
     hash: string,
     expectedAmount: number,
     expectedToken: string,
-    expectedRecipient?: string
+    expectedRecipient?: string,
+    expectedMemo?: string
   ): Promise<StellarPaymentVerification> {
     const cleanHash = this.normalizeHash(hash);
     const explorerUrl = `https://stellar.expert/explorer/testnet/tx/${cleanHash}`;
@@ -427,7 +456,11 @@ export class StellarRpcProvider implements IStellarEvidenceProvider {
       const diff = observedAmount - expectedAmount;
       const diffStr = diff >= 0 ? `+${diff.toFixed(1)}` : `${diff.toFixed(1)}`;
 
-      if (expectedRecipient && mock.destinationAccount && mock.destinationAccount.toLowerCase() !== expectedRecipient.toLowerCase()) {
+      const mockEffectiveDest =
+        expectedRecipient?.startsWith("M")
+          ? mock.destinationMuxedAccount || mock.destinationAccount
+          : mock.destinationAccount || mock.destinationMuxedAccount;
+      if (expectedRecipient && (!mockEffectiveDest || mockEffectiveDest.toLowerCase() !== expectedRecipient.toLowerCase())) {
         return {
           exists: true,
           successful: false,
@@ -443,12 +476,41 @@ export class StellarRpcProvider implements IStellarEvidenceProvider {
         };
       }
 
+      if (expectedMemo !== undefined) {
+        const observedMemo = mock.memo?.trim();
+        if (!observedMemo || observedMemo !== expectedMemo.trim()) {
+          return {
+            exists: true,
+            successful: false,
+            sourceAccount: mock.sourceAccount,
+            destinationAccount: mock.destinationAccount,
+            destinationMuxedAccount: mock.destinationMuxedAccount,
+            memo: mock.memo,
+            memoType: mock.memoType,
+            assetCode: mock.assetCode || expectedToken,
+            amount: observedAmount,
+            difference: diff,
+            ledgerTimestamp: mock.ledgerTimestamp || new Date().toISOString(),
+            explorerUrl,
+            failureReason: !observedMemo
+              ? `Missing required Stellar memo: Expected "${expectedMemo}"`
+              : `Memo mismatch on Stellar: Expected "${expectedMemo}", observed "${observedMemo}"`,
+            explanation: !observedMemo
+              ? `Missing required Stellar memo: Expected "${expectedMemo}", observed none.`
+              : `Memo mismatch: Expected "${expectedMemo}", observed "${observedMemo}".`,
+          };
+        }
+      }
+
       const isPass = (mock.successful ?? true) && observedAmount >= expectedAmount;
       return {
         exists: true,
         successful: mock.successful ?? true,
         sourceAccount: mock.sourceAccount,
         destinationAccount: mock.destinationAccount,
+        destinationMuxedAccount: mock.destinationMuxedAccount,
+        memo: mock.memo,
+        memoType: mock.memoType,
         assetCode: mock.assetCode || expectedToken,
         amount: observedAmount,
         difference: diff,
@@ -496,8 +558,12 @@ export class StellarRpcProvider implements IStellarEvidenceProvider {
     const diff = observedAmount - expectedAmount;
     const diffStr = diff >= 0 ? `+${diff.toFixed(1)}` : `${diff.toFixed(1)}`;
 
-    // Validate recipient if requested
-    if (expectedRecipient && tx.destinationAccount && tx.destinationAccount.toLowerCase() !== expectedRecipient.toLowerCase()) {
+    // Validate recipient (supporting both G... and M... muxed destinations)
+    const liveEffectiveDest =
+      expectedRecipient?.startsWith("M")
+        ? tx.destinationMuxedAccount || tx.destinationAccount
+        : tx.destinationAccount || tx.destinationMuxedAccount;
+    if (expectedRecipient && (!liveEffectiveDest || liveEffectiveDest.toLowerCase() !== expectedRecipient.toLowerCase())) {
       return {
         exists: true,
         successful: false,
@@ -515,6 +581,35 @@ export class StellarRpcProvider implements IStellarEvidenceProvider {
       };
     }
 
+    // Validate required transaction memo if requested
+    if (expectedMemo !== undefined) {
+      const observedMemo = tx.memo?.trim();
+      if (!observedMemo || observedMemo !== expectedMemo.trim()) {
+        return {
+          exists: true,
+          successful: false,
+          sourceAccount: tx.sourceAccount,
+          destinationAccount: tx.destinationAccount,
+          destinationMuxedAccount: tx.destinationMuxedAccount,
+          memo: tx.memo,
+          memoType: tx.memoType,
+          assetCode: observedAsset,
+          amount: observedAmount,
+          difference: diff,
+          ledger: tx.ledger,
+          ledgerTimestamp: tx.ledgerTimestamp,
+          rawOperation: tx.rawOperation,
+          explorerUrl,
+          failureReason: !observedMemo
+            ? `Missing required Stellar memo: Expected "${expectedMemo}"`
+            : `Memo mismatch on Stellar: Expected "${expectedMemo}", observed "${observedMemo}"`,
+          explanation: !observedMemo
+            ? `Missing required Stellar memo on Stellar Testnet: Expected "${expectedMemo}", observed none.`
+            : `Memo mismatch on Stellar Testnet: Expected "${expectedMemo}", observed "${observedMemo}".`,
+        };
+      }
+    }
+
     const isMatch = observedAmount >= expectedAmount;
     const explanation = `Expected: ${expectedAmount} ${expectedToken}\nObserved: ${observedAmount} ${observedAsset}\nDifference: ${diffStr} ${expectedToken}`;
 
@@ -523,6 +618,9 @@ export class StellarRpcProvider implements IStellarEvidenceProvider {
       successful: true,
       sourceAccount: tx.sourceAccount,
       destinationAccount: tx.destinationAccount,
+      destinationMuxedAccount: tx.destinationMuxedAccount,
+      memo: tx.memo,
+      memoType: tx.memoType,
       assetCode: observedAsset,
       amount: observedAmount,
       difference: diff,
@@ -751,10 +849,11 @@ export class StellarRpcProvider implements IStellarEvidenceProvider {
       const txHashClaim = claims.find((c) => c.value && typeof (c.value as { txHash?: string }).txHash === "string");
       const txHash = (txHashClaim?.value as { txHash?: string })?.txHash;
 
-      const expectedReq = requirement.expected as { amount?: number; token?: string; recipient?: string } | undefined;
+      const expectedReq = requirement.expected as { amount?: number; token?: string; recipient?: string; memo?: string } | undefined;
       const expectedAmount = expectedReq?.amount ?? (paymentClaim?.value as { amount?: number })?.amount ?? 0;
       const expectedToken = expectedReq?.token ?? (paymentClaim?.value as { token?: string })?.token ?? "USDC";
       const expectedRecipient = expectedReq?.recipient;
+      const expectedMemo = expectedReq?.memo;
 
       if (!txHash) {
         return {
@@ -766,7 +865,7 @@ export class StellarRpcProvider implements IStellarEvidenceProvider {
         };
       }
 
-      const verification = await this.verifyPayment(txHash, expectedAmount, expectedToken, expectedRecipient);
+      const verification = await this.verifyPayment(txHash, expectedAmount, expectedToken, expectedRecipient, expectedMemo);
 
       evidenceItems.push({
         id: `ev_stellar_rpc_${requirement.id}`,

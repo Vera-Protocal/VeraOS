@@ -220,10 +220,11 @@ export class DeterministicProvider implements EvidenceProvider {
       // 5. Transaction / Payment Check
       // ----------------------------------------------------
       case "transaction": {
-        const expectedPayment = requirement.expected as { amount?: number; token?: string; recipient?: string } | undefined;
+        const expectedPayment = requirement.expected as { amount?: number; token?: string; recipient?: string; memo?: string } | undefined;
         const expectedAmount = expectedPayment?.amount ?? 5;
         const expectedToken = expectedPayment?.token ?? "USDC";
         const expectedRecipient = expectedPayment?.recipient;
+        const expectedMemo = expectedPayment?.memo;
 
         const paymentClaim = claims.find(
           (c) => c.value && typeof (c.value as { amount?: number }).amount === "number"
@@ -290,7 +291,8 @@ export class DeterministicProvider implements EvidenceProvider {
           txHash,
           expectedAmount,
           expectedToken,
-          expectedRecipient
+          expectedRecipient,
+          expectedMemo
         );
 
         evidenceItems.push({
@@ -306,6 +308,8 @@ export class DeterministicProvider implements EvidenceProvider {
             successful: stellarVerification.successful,
             sourceAccount: stellarVerification.sourceAccount,
             destinationAccount: stellarVerification.destinationAccount,
+            destinationMuxedAccount: stellarVerification.destinationMuxedAccount,
+            memo: stellarVerification.memo,
             ledger: stellarVerification.ledger,
             ledgerTimestamp: stellarVerification.ledgerTimestamp,
             explorerUrl: stellarVerification.explorerUrl,
