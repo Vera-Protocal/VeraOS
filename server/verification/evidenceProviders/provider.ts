@@ -14,6 +14,7 @@ export interface VerificationContext {
   task: string;
   workerOutput: string;
   options?: {
+    quorumMin?: number;
     deterministicOverride?: {
       actualPaymentAmount?: number;
       actualPaymentToken?: string;

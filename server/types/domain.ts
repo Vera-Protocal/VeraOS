@@ -114,6 +114,7 @@ export interface VerificationRequest {
   options?: {
     evidenceSources?: string[];
     maxAttempts?: number;
+    quorumMin?: number;
     webhookUrl?: string;
   };
 }
