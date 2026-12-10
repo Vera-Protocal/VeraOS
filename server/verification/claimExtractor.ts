@@ -1,4 +1,5 @@
 import type { Requirement, WorkerClaim } from "../types/domain.js";
+import { normalizeAmountAndToken, normalizeCurrencyToken, parseNormalizedNumber } from "./requirementExtractor.js";
 
 
 
@@ -19,7 +20,7 @@ export class ClaimExtractor {
     // "Seamless — $12M TVL", "Seamless with $12M TVL", "1. Seamless Protocol: Reported TVL $12.0M"
     // "Moonwell — $45M TVL", "Overnight — $12M TVL"
     const protocolTvlRegex =
-      /(?:(?:\d+\.|\*|-)\s*)?([A-Za-z0-9\s]+?)\s*(?:—|–|-|:|\bwith\b|\bhas\b)\s*(?:Reported\s*)?\$?(\d+(?:\.\d+)?)\s*([KkMmBb])?(?:\s*TVL)?/gi;
+      /(?:(?:\d+\.|\*|-)\s*)?([A-Za-z0-9\s]+?)\s*(?:—|–|-|:|\bwith\b|\bhas\b)\s*(?:Reported\s*)?[$€£]?\s*([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*([KkMmBb])?(?:\s*TVL)?/gi;
 
     const foundProtocols = new Set<string>();
 
@@ -46,7 +47,7 @@ export class ClaimExtractor {
           continue;
         }
 
-        const rawVal = parseFloat(match[2]);
+        const rawVal = parseNormalizedNumber(match[2]);
         const multChar = (match[3] || "M").toUpperCase();
         let multiplier = 1_000_000;
         if (multChar === "K") multiplier = 1_000;
@@ -82,12 +83,21 @@ export class ClaimExtractor {
     // "Sent 5.0 USDC -> recipient 0x3f982...48a"
     // "5 USDC was sent to recipient 0x71C88...9a0b"
     const paymentRegex =
-      /\b(?:sent|transferred|paid|payment(?:\s+and\s+sent)?)\s+(?:exactly\s+)?(\d+(?:\.\d+)?)\s+([A-Za-z0-9]+)\b|\b(\d+(?:\.\d+)?)\s+([A-Za-z0-9]+)\s+(?:was\s+)?(?:sent|paid|transferred)\b/i;
+      /\b(?:sent|transferred|paid|payment(?:\s+and\s+sent)?)\s+(?:exactly\s+)?(?:([-+])\s*)?([$€£])?\s*([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?)(?:\s+([A-Za-z0-9]+))?|(?:([-+])\s*)?([$€£])?\s*([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?)(?:\s+([A-Za-z0-9]+))?\s+(?:was\s+)?(?:sent|paid|transferred)\b/i;
 
     const paymentMatch = trimmed.match(paymentRegex);
-    if (paymentMatch) {
-      const amount = parseFloat(paymentMatch[1] || paymentMatch[3]);
-      const token = (paymentMatch[2] || paymentMatch[4]).toUpperCase();
+    if (paymentMatch && (paymentMatch[2] || paymentMatch[4] || paymentMatch[6] || paymentMatch[8])) {
+      const isPrefixForm = paymentMatch[3] !== undefined;
+      const signPrefix = (isPrefixForm ? paymentMatch[1] : paymentMatch[5]) || "";
+      const rawNum = (isPrefixForm ? paymentMatch[3] : paymentMatch[7]) || "0";
+      const rawToken = isPrefixForm ? paymentMatch[4] : paymentMatch[8];
+      const rawSymbol = isPrefixForm ? paymentMatch[2] : paymentMatch[6];
+      const { amount, token } = normalizeAmountAndToken(
+        `${signPrefix}${rawNum}`,
+        rawToken,
+        rawSymbol,
+        "USD"
+      );
 
       // Check if tx hash is present (supports 0x-prefixed hex, bare 64-char hex, or Stellar tx hash)
       const txMatch =
@@ -190,19 +200,17 @@ export class ClaimExtractor {
     // 5. Extract Web3 Autonomous Trade Execution Claims
     // Examples: "Swapped 50 USDC for 425 XLM on Soroswap at effective price $0.1176 (slippage 0.42%). TxHash: 46129d6b..."
     const tradeRegex =
-      /\b(?:swapped|traded|exchanged|bought)\s+(\d+(?:\.\d+)?)\s*([A-Za-z0-9]+)\s+(?:for|to|with)\s+(\d+(?:\.\d+)?)\s*([A-Za-z0-9]+)(?:\s+on\s+([A-Za-z0-9_-]+))?/i;
+      /\b(?:swapped|traded|exchanged|bought)\s+([$€£])?([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*([A-Za-z0-9]+)\s+(?:for|to|with)\s+([$€£])?([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*([A-Za-z0-9]+)(?:\s+on\s+([A-Za-z0-9_-]+))?/i;
     const tradeMatch = trimmed.match(tradeRegex);
 
     if (tradeMatch) {
-      const inputAmount = parseFloat(tradeMatch[1]);
-      const inputToken = tradeMatch[2].toUpperCase();
-      const outputAmount = parseFloat(tradeMatch[3]);
-      const outputToken = tradeMatch[4].toUpperCase();
-      const dex = tradeMatch[5] || undefined;
+      const { amount: inputAmount, token: inputToken } = normalizeAmountAndToken(tradeMatch[2], tradeMatch[3], tradeMatch[1], "USDC");
+      const { amount: outputAmount, token: outputToken } = normalizeAmountAndToken(tradeMatch[5], tradeMatch[6], tradeMatch[4], "XLM");
+      const dex = tradeMatch[7] || undefined;
 
       // Extract price if reported
-      const priceMatch = trimmed.match(/\bprice(?:\s+of|:|\s+is|\s+at|\s+=\s*)?\s*\$?(\d+(?:\.\d+)?)\b/i);
-      const reportedPrice = priceMatch ? parseFloat(priceMatch[1]) : (inputAmount / outputAmount);
+      const priceMatch = trimmed.match(/\bprice(?:\s+of|:|\s+is|\s+at|\s+=\s*)?\s*[$€£]?\s*([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?)\b/i);
+      const reportedPrice = priceMatch ? parseNormalizedNumber(priceMatch[1]) : (inputAmount / outputAmount);
 
       // Extract slippage if reported
       const slipMatch = trimmed.match(/\bslippage(?:\s+of|:|\s+is|\s+=\s*)?\s*(\d+(?:\.\d+)?)\s*%/i);
@@ -256,8 +264,11 @@ export class ClaimExtractor {
       const procMatch = trimmed.match(/\b(?:reconciled|processed|scanned|audited)\s+(\d+(?:,\d+)*)\b/i);
       const processedCount = procMatch ? parseInt(procMatch[1].replace(/,/g, ""), 10) : 0;
 
-      const volMatch = trimmed.match(/\b(?:volume|total|sum)\s*(?:of|:|\s+is|\s+=\s*)?\s*(?:[$€£])?\s*(\d+(?:,\d+)*(?:\.\d+)?)\b/i);
-      const volume = volMatch ? parseFloat(volMatch[1].replace(/,/g, "")) : 0;
+      const volMatch = trimmed.match(/\b(?:volume|total|sum)\s*(?:of|:|\s+is|\s+=\s*)?\s*([-+])?\s*([$€£])?\s*([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*(USD|EUR|GBP|USDC|EURC|XLM|stroops)?\b/i);
+      const parsedVol = volMatch
+        ? normalizeAmountAndToken(`${volMatch[1] || ""}${volMatch[3]}`, volMatch[4], volMatch[2], "USD")
+        : { amount: 0, token: normalizeCurrencyToken(undefined, undefined, "USD") };
+      const volume = parsedVol.amount;
 
       const failMatch = trimmed.match(/\b(?:found|identified)?\s*(\d+)\s*(?:failed|error|rejected)\s*(?:charges?|payments?|transactions?)?\b/i);
       const failedCount = failMatch ? parseInt(failMatch[1], 10) : 0;

@@ -204,3 +204,50 @@ I completed the payment and sent 5 USDC.`;
     "Summary must state 3 structural requirements satisfied"
   );
 });
+
+// --- Issue #69: Negative numbers, scientific notation, commas & multi-currency extraction ---
+import {
+  normalizeAmountAndToken,
+  parseNormalizedNumber,
+} from "../verification/requirementExtractor.js";
+
+test("parseNormalizedNumber handles commas, negative values, and scientific notation", () => {
+  assert.equal(parseNormalizedNumber("$12,450.00"), 12450);
+  assert.equal(parseNormalizedNumber("-1,250.75"), -1250.75);
+  assert.equal(parseNormalizedNumber("1.5e6"), 1_500_000);
+  assert.equal(parseNormalizedNumber("2.5E-3"), 0.0025);
+});
+
+test("normalizeAmountAndToken converts stroops to XLM and normalizes EUR/USD/EURC/USDC", () => {
+  assert.deepEqual(normalizeAmountAndToken("50,000,000", "stroops"), { amount: 5, token: "XLM" });
+  assert.deepEqual(normalizeAmountAndToken("12,450.00", undefined, "€"), { amount: 12450, token: "EUR" });
+  assert.deepEqual(normalizeAmountAndToken("1.2e3", "EURC"), { amount: 1200, token: "EURC" });
+});
+
+test("requirementExtractor & claimExtractor parse comma-formatted amounts, EURC, XLM stroops, and scientific notation", () => {
+  const reqsEurc = requirementExtractor.extract("Send 12,450.50 EURC to GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF");
+  const txReqEurc = reqsEurc.find((r) => r.type === "transaction");
+  assert.ok(txReqEurc);
+  assert.deepEqual(txReqEurc.expected, {
+    amount: 12450.5,
+    token: "EURC",
+    recipient: "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
+  });
+
+  const claimsEurc = claimExtractor.extract("Transferred 12,450.50 EURC to GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF", reqsEurc);
+  assert.equal((claimsEurc[0].value as { amount: number; token: string }).amount, 12450.5);
+  assert.equal((claimsEurc[0].value as { amount: number; token: string }).token, "EURC");
+
+  const reqsStroops = requirementExtractor.extract("Pay 25,000,000 stroops");
+  const txReqStroops = reqsStroops.find((r) => r.type === "transaction");
+  assert.ok(txReqStroops);
+  assert.deepEqual(txReqStroops.expected, { amount: 2.5, token: "XLM" });
+
+  const claimsSci = claimExtractor.extract("Sent 1.5e3 USDC");
+  assert.equal((claimsSci[0].value as { amount: number; token: string }).amount, 1500);
+  assert.equal((claimsSci[0].value as { amount: number; token: string }).token, "USDC");
+
+  const claimsNeg = claimExtractor.extract("Sent -$250.50");
+  assert.equal((claimsNeg[0].value as { amount: number; token: string }).amount, -250.5);
+  assert.equal((claimsNeg[0].value as { amount: number; token: string }).token, "USD");
+});
