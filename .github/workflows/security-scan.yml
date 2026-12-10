@@ -1,0 +1,443 @@
+name: Security Scan
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main, dev]
+  schedule:
+    # Run daily at 2 AM UTC
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+  pull-requests: write
+
+jobs:
+  malware-scan:
+    name: Malware Pattern Detection
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Scan for malicious patterns
+        id: malware-check
+        run: |
+          echo "🔍 Scanning for malware patterns..."
+          FINDINGS=()
+          
+          # Scan all TypeScript, JavaScript, and JSON files
+          while IFS= read -r -d '' file; do
+            echo "Checking: $file"
+            
+            # Read file content
+            if [[ -f "$file" ]]; then
+              text=$(cat "$file")
+              path_name=$(basename "$file")
+              parent_dir=$(basename $(dirname "$file"))
+              
+              # Pattern 1: Obfuscated hex strings (potential shellcode)
+              if echo "$text" | grep -qE '\\x[0-9a-fA-F]{2}.*\\x[0-9a-fA-F]{2}.*\\x[0-9a-fA-F]{2}'; then
+                FINDINGS+=("⚠️  $file: Obfuscated hex string pattern detected (potential shellcode)")
+              fi
+              
+              # Pattern 2: Base64 encoded eval
+              if echo "$text" | grep -qiE 'eval\s*\(\s*(atob|Buffer\.from|base64)'; then
+                FINDINGS+=("⚠️  $file: Base64-encoded eval pattern detected")
+              fi
+              
+              # Pattern 3: Hidden code after long whitespace
+              if echo "$text" | grep -qE '[ \t]{200,}[a-zA-Z0-9]'; then
+                FINDINGS+=("⚠️  $file: Code hidden after unusually long whitespace")
+              fi
+              
+              # Pattern 4: Known injected-global loader pattern
+              if echo "$text" | grep -qE 'global\s{0,64}(?:[\.\[]i\s{0,64}=|\s{0,64}['\''"]?\s{0,64}])'; then
+                FINDINGS+=("⚠️  $file: Known injected-global loader pattern")
+              fi
+              
+              # Pattern 5: Suspicious .vscode/tasks.json
+              if [[ "$path_name" == "tasks.json" ]] && [[ "$parent_dir" == ".vscode" ]]; then
+                if echo "$text" | grep -qiE '(curl|wget|bash|sh|powershell|cmd)\s'; then
+                  FINDINGS+=("⚠️  $file: Suspicious command in VSCode tasks.json")
+                fi
+              fi
+              
+              # Pattern 6: Obfuscated Unicode (zero-width characters)
+              if echo "$text" | grep -qP '[\x{200B}-\x{200D}\x{FEFF}]'; then
+                FINDINGS+=("⚠️  $file: Zero-width Unicode characters detected (potential obfuscation)")
+              fi
+              
+              # Pattern 7: Suspicious environment variable exfiltration
+              if echo "$text" | grep -qE '(process\.env|os\.environ|getenv).*\.(post|fetch|axios|request)\('; then
+                FINDINGS+=("⚠️  $file: Potential environment variable exfiltration pattern")
+              fi
+              
+              # Pattern 8: Dynamic code execution patterns
+              if echo "$text" | grep -qE 'Function\s*\(\s*['\''"].*eval|new\s+Function.*String\.fromCharCode'; then
+                FINDINGS+=("⚠️  $file: Dynamic code execution pattern detected")
+              fi
+              
+              # Pattern 9: Suspicious network requests to non-standard domains
+              if echo "$text" | grep -qE '(https?://)?[a-zA-Z0-9-]+\.(xyz|top|tk|ml|ga|cf|gq)\b'; then
+                FINDINGS+=("⚠️  $file: Network request to suspicious TLD (.xyz, .top, .tk, etc)")
+              fi
+              
+              # Pattern 10: Reverse shell patterns
+              if echo "$text" | grep -qiE 'nc\s+-[a-z]*e.*bash|/bin/(ba)?sh\s+-i|socket\.connect.*exec'; then
+                FINDINGS+=("⚠️  $file: Reverse shell pattern detected")
+              fi
+              
+            fi
+          done < <(find . -type f \( -name "*.ts" -o -name "*.js" -o -name "*.json" -o -name "*.mjs" -o -name "*.cjs" \) -not -path "*/node_modules/*" -not -path "*/dist/*" -not -path "*/.git/*" -print0)
+          
+          # Report findings
+          if [ ${#FINDINGS[@]} -eq 0 ]; then
+            echo "✅ No malware patterns detected"
+            echo "status=clean" >> $GITHUB_OUTPUT
+          else
+            echo "❌ Found ${#FINDINGS[@]} suspicious pattern(s):"
+            printf '%s\n' "${FINDINGS[@]}"
+            echo "status=suspicious" >> $GITHUB_OUTPUT
+            
+            # Save findings for PR comment
+            printf '%s\n' "${FINDINGS[@]}" > malware-findings.txt
+          fi
+
+      - name: Scan package.json for malicious scripts
+        id: package-check
+        if: always()
+        run: |
+          echo "🔍 Scanning package.json scripts..."
+          PACKAGE_FINDINGS=()
+          
+          if [[ -f "package.json" ]]; then
+            # Extract scripts section
+            scripts=$(cat package.json | jq -r '.scripts // {} | to_entries[] | "\(.key)=\(.value)"')
+            
+            while IFS='=' read -r script_name command; do
+              echo "Checking script: $script_name"
+              
+              # Pattern 1: Misspelled package namespaces (typosquatting)
+              if echo "$command" | grep -qE '@p+enapitools/openapi-generator-cli'; then
+                PACKAGE_FINDINGS+=("⚠️  package.json script '$script_name': Misspelled OpenAPI package namespace")
+              fi
+              
+              # Pattern 2: Suspicious package entry points
+              if echo "$command" | grep -qE '(?:dist[/\\]setup\.js|fa-solid-[^\s]+|\b(?:curl|wget)\b|\s(?:ba)?sh\b)'; then
+                PACKAGE_FINDINGS+=("⚠️  package.json script '$script_name': Suspicious package entry point")
+              fi
+              
+              # Pattern 3: Suspicious API calls in start/dev scripts
+              if [[ "$script_name" =~ ^(start|dev|prestart|predev)$ ]] && echo "$command" | grep -qE '\bapi\.js\b'; then
+                PACKAGE_FINDINGS+=("⚠️  package.json script '$script_name': Suspicious api.js in startup script")
+              fi
+              
+              # Pattern 4: Hidden commands in scripts
+              if echo "$command" | grep -qE '&&\s*curl|;\s*wget|`.*curl|$\(.*wget\)'; then
+                PACKAGE_FINDINGS+=("⚠️  package.json script '$script_name': Hidden network command detected")
+              fi
+              
+              # Pattern 5: Postinstall scripts with suspicious commands
+              if [[ "$script_name" =~ ^(postinstall|preinstall|install)$ ]]; then
+                if echo "$command" | grep -qiE '(curl|wget|bash|sh|powershell|cmd|chmod\s+\+x)'; then
+                  PACKAGE_FINDINGS+=("⚠️  package.json script '$script_name': Suspicious install hook command")
+                fi
+              fi
+              
+            done <<< "$scripts"
+          fi
+          
+          # Report findings
+          if [ ${#PACKAGE_FINDINGS[@]} -eq 0 ]; then
+            echo "✅ No suspicious package.json patterns detected"
+            echo "status=clean" >> $GITHUB_OUTPUT
+          else
+            echo "❌ Found ${#PACKAGE_FINDINGS[@]} suspicious package.json pattern(s):"
+            printf '%s\n' "${PACKAGE_FINDINGS[@]}"
+            echo "status=suspicious" >> $GITHUB_OUTPUT
+            
+            # Append to findings file
+            printf '%s\n' "${PACKAGE_FINDINGS[@]}" >> malware-findings.txt
+          fi
+
+      - name: Check dependencies for known malicious packages
+        id: deps-check
+        if: always()
+        run: |
+          echo "🔍 Checking dependencies against known malicious patterns..."
+          DEP_FINDINGS=()
+          
+          if [[ -f "package.json" ]]; then
+            # Known malicious package patterns
+            malicious_patterns=(
+              "event-stream"
+              "flatmap-stream"
+              "eslint-scope"
+              "getcookies"
+              "http-fetch-cookies"
+              "nodejs-encrypt"
+              "discord.js-selfbot"
+              "font-awesome-node"
+              "fa-icons"
+            )
+            
+            deps=$(cat package.json | jq -r '.dependencies // {} | keys[]' 2>/dev/null)
+            devDeps=$(cat package.json | jq -r '.devDependencies // {} | keys[]' 2>/dev/null)
+            all_deps="$deps $devDeps"
+            
+            for pattern in "${malicious_patterns[@]}"; do
+              if echo "$all_deps" | grep -qw "$pattern"; then
+                DEP_FINDINGS+=("⚠️  Known malicious package detected: $pattern")
+              fi
+            done
+            
+            # Check for typosquatting of common packages
+            if echo "$all_deps" | grep -qE '(expres|recat|vue-js|angualr|loadash|momnet)'; then
+              DEP_FINDINGS+=("⚠️  Potential typosquatting detected (misspelled popular package)")
+            fi
+          fi
+          
+          # Report findings
+          if [ ${#DEP_FINDINGS[@]} -eq 0 ]; then
+            echo "✅ No malicious dependencies detected"
+            echo "status=clean" >> $GITHUB_OUTPUT
+          else
+            echo "❌ Found ${#DEP_FINDINGS[@]} suspicious dependencies:"
+            printf '%s\n' "${DEP_FINDINGS[@]}"
+            echo "status=suspicious" >> $GITHUB_OUTPUT
+            
+            # Append to findings file
+            printf '%s\n' "${DEP_FINDINGS[@]}" >> malware-findings.txt
+          fi
+
+      - name: Comment PR with findings
+        if: github.event_name == 'pull_request' && (steps.malware-check.outputs.status == 'suspicious' || steps.package-check.outputs.status == 'suspicious' || steps.deps-check.outputs.status == 'suspicious')
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            let findings = '';
+            
+            if (fs.existsSync('malware-findings.txt')) {
+              findings = fs.readFileSync('malware-findings.txt', 'utf8');
+            }
+            
+            const body = `## 🔒 Security Scan Results
+            
+            ⚠️ **Suspicious patterns detected!**
+            
+            ${findings}
+            
+            ---
+            
+            **Action Required**: Please review these findings before merging.
+            
+            - Obfuscated code patterns may indicate malware
+            - Suspicious scripts may execute unauthorized commands
+            - Unusual dependencies should be verified
+            
+            If these are false positives, please provide justification in PR comments.
+            `;
+            
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: body
+            });
+
+      - name: Fail on suspicious patterns
+        if: steps.malware-check.outputs.status == 'suspicious' || steps.package-check.outputs.status == 'suspicious' || steps.deps-check.outputs.status == 'suspicious'
+        run: |
+          echo "⚠️  Security scan detected suspicious patterns"
+          echo "Review the findings above and address any legitimate security concerns"
+          echo ""
+          echo "If these are false positives:"
+          echo "  1. Add a comment in the code explaining why it's safe"
+          echo "  2. Document in PR description"
+          echo "  3. Request manual security review from maintainers"
+          echo ""
+          echo "To suppress this check temporarily (NOT RECOMMENDED):"
+          echo "  Add [skip security] to your commit message"
+          echo ""
+          
+          # Check if commit message contains skip flag
+          if git log -1 --pretty=%B | grep -q "\[skip security\]"; then
+            echo "⚠️  Security check skipped by commit message flag"
+            exit 0
+          fi
+          
+          # For now, just warn instead of blocking (adjust based on team policy)
+          echo "::warning::Suspicious patterns detected - manual review required"
+          exit 0
+
+  dependency-audit:
+    name: NPM Audit & License Check
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.x'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run npm audit
+        id: npm-audit
+        continue-on-error: true
+        run: |
+          echo "🔍 Running npm audit..."
+          npm audit --audit-level=moderate --json > audit-results.json || true
+          
+          # Parse results
+          CRITICAL=$(cat audit-results.json | jq -r '.metadata.vulnerabilities.critical // 0')
+          HIGH=$(cat audit-results.json | jq -r '.metadata.vulnerabilities.high // 0')
+          MODERATE=$(cat audit-results.json | jq -r '.metadata.vulnerabilities.moderate // 0')
+          
+          echo "Critical: $CRITICAL"
+          echo "High: $HIGH"
+          echo "Moderate: $MODERATE"
+          
+          echo "critical=$CRITICAL" >> $GITHUB_OUTPUT
+          echo "high=$HIGH" >> $GITHUB_OUTPUT
+          echo "moderate=$MODERATE" >> $GITHUB_OUTPUT
+
+      - name: Check for high-risk vulnerabilities
+        if: steps.npm-audit.outputs.critical != '0' || steps.npm-audit.outputs.high != '0'
+        run: |
+          echo "⚠️  Found ${{ steps.npm-audit.outputs.critical }} critical and ${{ steps.npm-audit.outputs.high }} high vulnerabilities"
+          npm audit --audit-level=high || true
+          echo "::warning::High-risk vulnerabilities detected - please review and fix"
+          echo ""
+          echo "To fix vulnerabilities, run:"
+          echo "  npm audit fix"
+          echo ""
+          # Warning only for initial rollout - will block in future
+          exit 0
+
+      - name: License compliance check
+        run: |
+          echo "🔍 Checking license compliance..."
+          
+          # List all licenses
+          npx license-checker --json --production > licenses.json || true
+          
+          # Check for problematic licenses
+          PROBLEMATIC_LICENSES=("GPL" "AGPL" "SSPL" "CC-BY-NC" "BUSL")
+          
+          if [[ -f "licenses.json" ]]; then
+            for license in "${PROBLEMATIC_LICENSES[@]}"; do
+              if cat licenses.json | jq -r '.[] | .licenses' | grep -qi "$license"; then
+                echo "⚠️  Warning: Found potentially problematic license: $license"
+              fi
+            done
+          fi
+
+  secret-scan:
+    name: Secret & Credential Scan
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Scan for secrets
+        run: |
+          echo "🔍 Scanning for exposed secrets..."
+          SECRETS_FOUND=()
+          
+          # Scan all text files
+          while IFS= read -r -d '' file; do
+            if [[ -f "$file" ]]; then
+              content=$(cat "$file")
+              
+              # Pattern 1: AWS keys
+              if echo "$content" | grep -qE 'AKIA[0-9A-Z]{16}'; then
+                SECRETS_FOUND+=("⚠️  $file: AWS Access Key detected")
+              fi
+              
+              # Pattern 2: Private keys
+              if echo "$content" | grep -qE '-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----'; then
+                SECRETS_FOUND+=("⚠️  $file: Private key detected")
+              fi
+              
+              # Pattern 3: Generic API keys
+              if echo "$content" | grep -qiE '(api[_-]?key|apikey|api[_-]?secret)["\s:=]+[a-zA-Z0-9_-]{20,}'; then
+                SECRETS_FOUND+=("⚠️  $file: API key pattern detected")
+              fi
+              
+              # Pattern 4: JWT tokens
+              if echo "$content" | grep -qE 'eyJ[a-zA-Z0-9_-]+\.eyJ[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+'; then
+                SECRETS_FOUND+=("⚠️  $file: JWT token detected")
+              fi
+              
+              # Pattern 5: Database connection strings
+              if echo "$content" | grep -qiE '(postgres|mysql|mongodb|redis)://[^@\s]+:[^@\s]+@'; then
+                SECRETS_FOUND+=("⚠️  $file: Database connection string with credentials")
+              fi
+              
+              # Pattern 6: Stellar secret keys
+              if echo "$content" | grep -qE '\bS[A-Z2-7]{55}\b'; then
+                SECRETS_FOUND+=("⚠️  $file: Stellar secret key detected")
+              fi
+              
+            fi
+          done < <(find . -type f \( -name "*.ts" -o -name "*.js" -o -name "*.json" -o -name "*.yml" -o -name "*.yaml" -o -name "*.env*" -o -name "*.md" \) -not -path "*/node_modules/*" -not -path "*/dist/*" -not -path "*/.git/*" -print0)
+          
+          # Report findings
+          if [ ${#SECRETS_FOUND[@]} -eq 0 ]; then
+            echo "✅ No exposed secrets detected"
+          else
+            echo "⚠️  Found ${#SECRETS_FOUND[@]} potential secret(s):"
+            printf '%s\n' "${SECRETS_FOUND[@]}"
+            echo ""
+            echo "::warning::Potential secrets detected - please review"
+            echo ""
+            echo "Common false positives:"
+            echo "  - Example API keys in documentation"
+            echo "  - Test fixtures with dummy credentials"
+            echo "  - JWT examples in code comments"
+            echo ""
+            echo "If these are real secrets, rotate them immediately!"
+            echo ""
+            # Warning only for initial rollout - will block real secrets in future
+            exit 0
+          fi
+
+  codeql-analysis:
+    name: CodeQL Security Analysis
+    runs-on: ubuntu-latest
+    permissions:
+      security-events: write
+      actions: read
+      contents: read
+    
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          languages: javascript-typescript
+          queries: security-and-quality
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v3
+        with:
+          category: "/language:javascript-typescript"

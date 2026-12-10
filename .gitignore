@@ -28,3 +28,67 @@ VeraOS_Emergency_MVP_Backend_and_Product_Rescue_Specification.docx
 *.sw?
 .vercel
 .env*
+
+# Security & Credentials
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.crt
+*.cer
+*.der
+*.pub
+*_rsa
+*_dsa
+*_ecdsa
+*_ed25519
+credentials.json
+secrets.json
+secrets.yml
+secrets.yaml
+config.secret.*
+.aws/credentials
+.stellar-secret
+stellar-keys.json
+telegram-bot-token.txt
+api-keys.txt
+*.backup
+*.bak
+*.old
+
+# Database dumps & sensitive data
+*.sql
+*.dump
+*.backup.sql
+*.db
+*.sqlite
+*.sqlite3
+dump.rdb
+
+# Sensitive logs
+audit.log
+security.log
+access.log
+error.log
+
+# Terraform & Infrastructure secrets
+*.tfstate
+*.tfstate.backup
+.terraform/
+terraform.tfvars
+
+# Docker secrets
+docker-compose.override.yml
+.dockerenv
+
+# CI/CD secrets
+.gitlab-ci-local
+.circleci/config.local.yml
+
+# Malware scan results (for local testing)
+malware-findings.txt
+audit-results.json
+licenses.json
+security-scan-results.txt
