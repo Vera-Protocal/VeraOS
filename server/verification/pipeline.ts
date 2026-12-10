@@ -12,6 +12,7 @@ import { checkEngine } from "./checkEngine.js";
 import { verdictEngine } from "./verdictEngine.js";
 import { remediationEngine } from "./remediationEngine.js";
 import type { VerificationContext } from "./evidenceProviders/provider.js";
+import { metricsRegistry } from "../utils/metrics.js";
 
 
 
@@ -28,7 +29,8 @@ export class VerificationPipeline {
       throw new Error("Invalid request: Worker output cannot be empty.");
     }
 
-    const taskId = `task_${Date.now().toString(36)}`;
+    const startedAtMs = Date.now();
+    const taskId = `task_${startedAtMs.toString(36)}`;
     const verificationId = `v_run_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const displayNum = Math.floor(1000 + Math.random() * 9000);
     const displayId = `V-${displayNum}`;
@@ -213,6 +215,7 @@ export class VerificationPipeline {
       ],
     };
 
+    metricsRegistry.recordVerification(verdict.status, Date.now() - startedAtMs);
     return record;
   }
 }

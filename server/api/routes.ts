@@ -13,6 +13,7 @@ import {
 } from "../types/schemas.js";
 import { defaultVeraDb } from "../db/database.js";
 import { AuthService } from "../auth/authService.js";
+import { metricsRegistry } from "../utils/metrics.js";
 
 try {
   process.loadEnvFile?.();
@@ -131,7 +132,8 @@ export async function handleApiRequest(
   const isAuth = pathname.startsWith("/v1/auth");
   const isInvite = pathname.startsWith("/v1/invite");
   const isAgent = pathname.startsWith("/v1/agents");
-  if (!isVerify && !isWebhook && !isHealth && !isAuth && !isInvite && !isAgent) {
+  const isMetrics = pathname === "/metrics" || pathname === "/v1/metrics" || pathname === "/api/metrics";
+  if (!isVerify && !isWebhook && !isHealth && !isAuth && !isInvite && !isAgent && !isMetrics) {
     return false;
   }
 
@@ -566,6 +568,23 @@ export async function handleApiRequest(
         sendJson(res, 500, { error: err?.message || "Delete failed" });
         return true;
       }
+    }
+
+    // ----------------------------------------------------
+    // GET /metrics (Prometheus text exposition format)
+    // ----------------------------------------------------
+    if (
+      (pathname === "/metrics" || pathname === "/v1/metrics" || pathname === "/api/metrics") &&
+      req.method === "GET"
+    ) {
+      metricsRegistry.recordHttpRequest("GET", "/metrics", 200);
+      const body = metricsRegistry.renderPrometheus();
+      res.writeHead(200, {
+        "Content-Type": "text/plain; version=0.0.4; charset=utf-8",
+        "Cache-Control": "no-store",
+      });
+      res.end(body);
+      return true;
     }
 
     // ----------------------------------------------------
