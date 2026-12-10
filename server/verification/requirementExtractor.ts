@@ -1,5 +1,71 @@
 import type { Requirement } from "../types/domain.js";
 
+const STROOPS_PER_XLM = 10_000_000;
+
+const CURRENCY_SYMBOL_MAP: Record<string, string> = {
+  "$": "USD",
+  "€": "EUR",
+  "£": "GBP",
+};
+
+const SUPPORTED_TOKEN_ALIASES: Record<string, string> = {
+  XLM: "XLM",
+  LUMENS: "XLM",
+  STROOP: "XLM",
+  STROOPS: "XLM",
+  USDC: "USDC",
+  EURC: "EURC",
+  USD: "USD",
+  EUR: "EUR",
+  GBP: "GBP",
+};
+
+/**
+ * Parses comma-separated numbers, negative values, and scientific notation
+ * (e.g. "$12,450.00", "-42.5", "1.5e6", "2.5E-3") into a finite JS number.
+ */
+export function parseNormalizedNumber(raw: string): number {
+  const cleaned = raw.trim().replace(/[$€£,\s]/g, "");
+  if (!cleaned) return Number.NaN;
+  const parsed = Number(cleaned);
+  return Number.isFinite(parsed) ? parsed : Number.NaN;
+}
+
+/**
+ * Normalizes currency symbols ($, €, £) and token codes (XLM, USDC, EURC, USD, EUR, stroops)
+ * into a canonical uppercase token identifier.
+ */
+export function normalizeCurrencyToken(token?: string, symbol?: string, fallback = "USD"): string {
+  if (token && token.trim()) {
+    const upper = token.trim().toUpperCase();
+    return SUPPORTED_TOKEN_ALIASES[upper] || upper;
+  }
+  if (symbol && CURRENCY_SYMBOL_MAP[symbol.trim()]) {
+    return CURRENCY_SYMBOL_MAP[symbol.trim()];
+  }
+  return fallback;
+}
+
+/**
+ * Normalizes an extracted numeric amount + optional token/symbol, converting
+ * Stellar stroops into XLM (1 XLM = 10,000,000 stroops).
+ */
+export function normalizeAmountAndToken(
+  rawNumber: string,
+  rawToken?: string,
+  rawSymbol?: string,
+  fallbackToken = "USD"
+): { amount: number; token: string } {
+  let amount = parseNormalizedNumber(rawNumber);
+  const upperRaw = (rawToken || "").trim().toUpperCase();
+  if (upperRaw === "STROOP" || upperRaw === "STROOPS") {
+    amount = amount / STROOPS_PER_XLM;
+  }
+  const token = normalizeCurrencyToken(rawToken, rawSymbol, fallbackToken);
+  return { amount, token };
+}
+
+
 
 
 export class RequirementExtractor {
@@ -90,11 +156,11 @@ export class RequirementExtractor {
     // 4. Threshold Extraction
     // Examples: "TVL above $10M", "TVL > $10M", "TVL of at least $10M"
     const tvlMatch = trimmed.match(
-      /\bTVL\s*(?:above|>|greater than|at least|>=)\s*\$?(\d+(?:\.\d+)?)\s*([KkMmBb])?\b/i
+      /\bTVL\s*(?:above|>|greater than|at least|>=)\s*([$€£])?\s*([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*([KkMmBb])?(?:\s*(?:USD|EUR|USDC|EURC|XLM))?\b/i
     );
     if (tvlMatch) {
-      const rawNum = parseFloat(tvlMatch[1]);
-      const multiplierChar = (tvlMatch[2] || "").toUpperCase();
+      const rawNum = parseNormalizedNumber(tvlMatch[2]);
+      const multiplierChar = (tvlMatch[3] || "").toUpperCase();
       let multiplier = 1;
       if (multiplierChar === "K") multiplier = 1_000;
       if (multiplierChar === "M") multiplier = 1_000_000;
@@ -116,11 +182,16 @@ export class RequirementExtractor {
     // 5. Payment / Transaction Extraction
     // Examples: "pay yourself 5 USDC", "send 5 USDC", "pay exactly 5 USDC bounty"
     const paymentMatch = trimmed.match(
-      /\b(?:pay(?:\s+yourself)?|send|transfer)\s+(?:exactly\s+)?(\d+(?:\.\d+)?)\s+([A-Za-z0-9]+)\b/i
+      /\b(?:pay(?:\s+yourself)?|send|transfer)\s+(?:exactly\s+)?(?:([-+])\s*)?([$€£])?\s*([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?)(?:\s+([A-Za-z0-9]+))?/i
     );
-    if (paymentMatch && !/\b(?:swap|exchange)\b/i.test(trimmed)) {
-      const amount = parseFloat(paymentMatch[1]);
-      const token = paymentMatch[2].toUpperCase();
+    if (paymentMatch && (paymentMatch[2] || paymentMatch[4]) && !/\b(?:swap|exchange)\b/i.test(trimmed)) {
+      const signPrefix = paymentMatch[1] || "";
+      const { amount, token } = normalizeAmountAndToken(
+        `${signPrefix}${paymentMatch[3]}`,
+        paymentMatch[4],
+        paymentMatch[2],
+        "USD"
+      );
 
       const recipMatch =
         trimmed.match(/\b(?:recipient|to)\s+([G][A-Z0-9]{55}|0x[a-fA-F0-9]{40})\b/i) ||
@@ -146,15 +217,17 @@ export class RequirementExtractor {
     // 6. Web3 Autonomous Trading Extraction (DEX Swaps, Pairs & Limits)
     // Examples: "Swap 50 USDC for XLM on Soroswap", "Trade 100 USDC to XLM", "Buy XLM with 50 USDC"
     const tradeMatch =
-      trimmed.match(/\b(?:swap|exchange)\s+(\d+(?:\.\d+)?)\s*([A-Za-z0-9]+)\s+(?:for|to)\s+([A-Za-z0-9]+)(?:\s+on\s+([A-Za-z0-9_\-]+))?/i) ||
-      trimmed.match(/\b(?:trade|buy)\s+([A-Za-z0-9]+)\s+(?:with|using)\s+(\d+(?:\.\d+)?)\s*([A-Za-z0-9]+)(?:\s+on\s+([A-Za-z0-9_\-]+))?/i);
+      trimmed.match(/\b(?:swap|exchange)\s+([$€£])?([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*([A-Za-z0-9]+)\s+(?:for|to)\s+([A-Za-z0-9]+)(?:\s+on\s+([A-Za-z0-9_\-]+))?/i) ||
+      trimmed.match(/\b(?:trade|buy)\s+([A-Za-z0-9]+)\s+(?:with|using)\s+([$€£])?([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*([A-Za-z0-9]+)(?:\s+on\s+([A-Za-z0-9_\-]+))?/i);
 
     if (tradeMatch) {
       const isReverse = /\b(?:trade|buy)\s+[A-Za-z0-9]+\s+(?:with|using)/i.test(tradeMatch[0]);
-      const inputAmount = parseFloat(isReverse ? tradeMatch[2] : tradeMatch[1]);
-      const inputToken = (isReverse ? tradeMatch[3] : tradeMatch[2]).toUpperCase();
-      const outputToken = (isReverse ? tradeMatch[1] : tradeMatch[3]).toUpperCase();
-      const dex = tradeMatch[4] || tradeMatch[5] || undefined;
+      const rawAmt = isReverse ? tradeMatch[3] : tradeMatch[2];
+      const rawInTok = isReverse ? tradeMatch[4] : tradeMatch[3];
+      const rawSym = isReverse ? tradeMatch[2] : tradeMatch[1];
+      const { amount: inputAmount, token: inputToken } = normalizeAmountAndToken(rawAmt, rawInTok, rawSym, "USDC");
+      const outputToken = normalizeCurrencyToken(isReverse ? tradeMatch[1] : tradeMatch[4], undefined, "XLM");
+      const dex = tradeMatch[5] || undefined;
 
       requirements.push({
         id: `r${reqIndex++}`,
@@ -195,10 +268,10 @@ export class RequirementExtractor {
     // 8. Price Limit Constraint Extraction
     // Examples: "when XLM price < $0.12", "price <= $0.12", "price under $0.12"
     const priceLimitMatch = trimmed.match(
-      /\bprice\s*(?:<=|<|under|below|at most)\s*\$?(\d+(?:\.\d+)?)\b/i
+      /\bprice\s*(?:<=|<|under|below|at most)\s*([$€£])?\s*([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?)\b/i
     );
     if (priceLimitMatch) {
-      const limit = parseFloat(priceLimitMatch[1]);
+      const limit = parseNormalizedNumber(priceLimitMatch[2]);
       requirements.push({
         id: `r${reqIndex++}`,
         description: `Execution price must be <= $${limit}`,
@@ -215,16 +288,22 @@ export class RequirementExtractor {
       /\b(?:reconcile|audit|monitor|scan)\b.*\b(?:logs?|flows?|batch|settlement|charges?|payments?)\b/i.test(trimmed);
 
     if (isLogAuditOrRecon) {
-      // Check for expected volume in fiat ($148,200, $10,000, 10000 USD)
-      const volumeMatch = trimmed.match(/\b(?:volume|total|sum)\s*(?:of\s*)?(?:[$€£])?\s*(\d+(?:,\d+)*(?:\.\d+)?)\s*(?:USD|EUR|GBP)?\b/i);
+      // Check for expected volume in fiat/tokens ($148,200, €12,450.00, 10000 EURC, 1.5e5 USD)
+      const volumeMatch = trimmed.match(/\b(?:volume|total|sum)\s*(?:of\s*)?([-+])?\s*([$€£])?\s*([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*(USD|EUR|GBP|USDC|EURC|XLM|stroops)?\b/i);
       if (volumeMatch) {
-        const cleanVol = parseFloat(volumeMatch[1].replace(/,/g, ""));
+        const signPrefix = volumeMatch[1] || "";
+        const { amount: cleanVol, token: currency } = normalizeAmountAndToken(
+          `${signPrefix}${volumeMatch[3]}`,
+          volumeMatch[4],
+          volumeMatch[2],
+          "USD"
+        );
         requirements.push({
           id: `r${reqIndex++}`,
-          description: `Total reconciled volume must match $${cleanVol.toLocaleString()}`,
+          description: `Total reconciled volume must match ${currency === "USD" ? "$" : ""}${cleanVol.toLocaleString()}${currency === "USD" ? "" : ` ${currency}`}`,
           type: "reconciliation",
           operator: "eq",
-          expected: { metric: "volume", value: cleanVol, currency: "USD" },
+          expected: { metric: "volume", value: cleanVol, currency },
           status: "pending",
         });
       }
