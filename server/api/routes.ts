@@ -2,6 +2,7 @@ import { IncomingMessage, ServerResponse } from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { verificationPipeline } from "../verification/pipeline.js";
+import { verdictEngine } from "../verification/verdictEngine.js";
 import { defaultRepository } from "../storage/memoryRepository.js";
 import { veraTelegramBot } from "../telegram/bot.js";
 import type { VerificationRecord } from "../types/domain.js";
@@ -762,6 +763,49 @@ export async function handleApiRequest(
         verificationId: record.displayId || record.id,
         id: record.id,
         checks: record.checks,
+      });
+      return true;
+    }
+
+    // ----------------------------------------------------
+    // GET /v1/verify/:verificationId/certificate
+    // ----------------------------------------------------
+    const certMatch = pathname.match(/^\/v1\/verify\/([^/]+)\/certificate$/);
+    if (certMatch && req.method === "GET") {
+      const id = decodeURIComponent(certMatch[1]);
+      const record = await defaultRepository.get(id);
+
+      if (!record) {
+        sendJson(res, 404, {
+          error: "Not Found",
+          message: `Verification with ID '${id}' was not found.`,
+        });
+        return true;
+      }
+
+      const attestationHash =
+        record.attestationHash ||
+        record.verdict?.attestationHash ||
+        verdictEngine.computeAttestationHash({
+          taskPrompt: record.task,
+          invariants: record.requirements,
+          evidence: record.evidence,
+          verdict: record.verdict,
+          timestamp: record.createdAt,
+        });
+
+      sendJson(res, 200, {
+        verificationId: record.displayId || record.id,
+        id: record.id,
+        displayId: record.displayId,
+        algorithm: "SHA-256",
+        canonicalVersion: "1.0.0",
+        attestationHash,
+        issuedAt: record.createdAt,
+        taskPrompt: record.task,
+        verdict: record.verdict,
+        invariantsCount: record.requirements.length,
+        evidenceCount: record.evidence.length,
       });
       return true;
     }

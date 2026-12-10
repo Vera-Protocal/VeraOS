@@ -204,3 +204,80 @@ I completed the payment and sent 5 USDC.`;
     "Summary must state 3 structural requirements satisfied"
   );
 });
+
+// --- Issue #70: Deterministic SHA-256 Attestation Certificate Hash ---
+import { EventEmitter } from "node:events";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { canonicalizeJson, computeAttestationHash } from "../verification/verdictEngine.js";
+import { defaultRepository } from "../storage/memoryRepository.js";
+import { handleApiRequest } from "../api/routes.js";
+
+test("Issue #70: canonicalizeJson is key-order invariant and computeAttestationHash is deterministic", () => {
+  assert.equal(
+    canonicalizeJson({ b: 2, a: { d: 4, c: 3 } }),
+    canonicalizeJson({ a: { c: 3, d: 4 }, b: 2 })
+  );
+
+  const baseInput = {
+    taskPrompt: "Find 3 protocols",
+    invariants: [],
+    evidence: [],
+    verdict: {
+      status: "VERIFIED" as const,
+      passed: 1,
+      failed: 0,
+      unverifiable: 0,
+      total: 1,
+      summary: "ok",
+      failureReasons: [],
+    },
+    timestamp: "2026-12-10T09:00:00.000Z",
+  };
+
+  const hash1 = computeAttestationHash(baseInput);
+  const hash2 = computeAttestationHash(baseInput);
+  const tamperedHash = computeAttestationHash({ ...baseInput, taskPrompt: "Find 4 protocols" });
+
+  assert.match(hash1, /^[a-f0-9]{64}$/);
+  assert.equal(hash1, hash2);
+  assert.notEqual(hash1, tamperedHash);
+});
+
+test("Issue #70: pipeline emits attestationHash and GET /v1/verify/:id/certificate returns it", async () => {
+  const record = await verificationPipeline.run({
+    task: "Audit 3 ERC-20 contracts",
+    worker: { output: "Audited: CBETH, BRETT, DEGEN." },
+  });
+
+  assert.ok(record.attestationHash);
+  assert.match(record.attestationHash, /^[a-f0-9]{64}$/);
+  assert.equal(record.verdict.attestationHash, record.attestationHash);
+
+  await defaultRepository.create(record);
+
+  const req = new EventEmitter() as IncomingMessage & EventEmitter;
+  req.method = "GET";
+  req.url = `/v1/verify/${record.id}/certificate`;
+  req.headers = { host: "localhost:5173" };
+
+  let statusCode = 0;
+  let body = "";
+  const res = {
+    writeHead(code: number) {
+      statusCode = code;
+      return this;
+    },
+    end(chunk?: string) {
+      if (chunk) body += chunk;
+      return this;
+    },
+  } as unknown as ServerResponse;
+
+  const handled = await handleApiRequest(req, res);
+  assert.equal(handled, true);
+  assert.equal(statusCode, 200);
+  const cert = JSON.parse(body);
+  assert.equal(cert.algorithm, "SHA-256");
+  assert.equal(cert.attestationHash, record.attestationHash);
+  assert.equal(cert.id, record.id);
+});

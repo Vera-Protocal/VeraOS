@@ -55,6 +55,8 @@ export interface VerificationRecord {
   latencyMs: number;
   stellarTxHash?: string;
   ledgerNumber?: number;
+  attestationHash?: string;
+  verdict?: { status?: string; attestationHash?: string };
   attempts: VerificationAttempt[];
   workerOutput?: string;
   remediation?: {
