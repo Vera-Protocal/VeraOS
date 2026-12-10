@@ -328,10 +328,15 @@ export class ConsensusProvider implements IEvidenceProvider {
    */
   async verifyTransactionQuorum(
     txHash: string,
-    requirementId = "consensus"
+    requirementId = "consensus",
+    quorumMinOverride?: number
   ): Promise<ConsensusEvidenceResult> {
     const cleanHash = this.normalizeHash(txHash);
     const totalNodes = this.nodes.length;
+    const effectiveQuorum =
+      typeof quorumMinOverride === "number" && Number.isInteger(quorumMinOverride) && quorumMinOverride >= 1
+        ? quorumMinOverride
+        : this.requiredQuorum;
 
     const settled = await Promise.allSettled(
       this.nodes.map((node) => this.querySingleNode(node, cleanHash))
@@ -403,13 +408,13 @@ export class ConsensusProvider implements IEvidenceProvider {
     const hasExistenceConflict =
       respondingStateObservations.length > 0 &&
       notFoundCount > 0 &&
-      agreeingNodes < this.requiredQuorum;
+      agreeingNodes < effectiveQuorum;
 
     const consensusDivergence = hasConflictingSnapshots || hasExistenceConflict;
 
     const quorumReached =
       Boolean(bestCluster) &&
-      agreeingNodes >= this.requiredQuorum &&
+      agreeingNodes >= effectiveQuorum &&
       bestCluster!.snapshot.successful === true;
 
     let status: CheckStatus;
@@ -421,15 +426,15 @@ export class ConsensusProvider implements IEvidenceProvider {
     } else if (consensusDivergence) {
       status = "failed";
       explanation = `CONSENSUS_DIVERGENCE detected across Stellar providers (${agreementRatio} agreement): Independent nodes returned conflicting ledger state or envelope XDR hashes for transaction ${cleanHash}.`;
-    } else if (bestCluster && bestCluster.snapshot.successful === false && agreeingNodes >= this.requiredQuorum) {
+    } else if (bestCluster && bestCluster.snapshot.successful === false && agreeingNodes >= effectiveQuorum) {
       status = "failed";
       explanation = `Multi-provider quorum (${agreementRatio}) confirmed transaction ${cleanHash} FAILED execution on ledger ${bestCluster.snapshot.ledger}.`;
-    } else if (notFoundCount >= this.requiredQuorum) {
+    } else if (notFoundCount >= effectiveQuorum) {
       status = "failed";
       explanation = `Multi-provider quorum (${notFoundCount}/${totalNodes}) confirmed transaction ${cleanHash} does not exist on ledger.`;
     } else {
       status = "unverifiable";
-      explanation = `Insufficient responding nodes to establish ${this.requiredQuorum}-of-${totalNodes} quorum for transaction ${cleanHash} (${agreementRatio} agreed).`;
+      explanation = `Insufficient responding nodes to establish ${effectiveQuorum}-of-${totalNodes} quorum for transaction ${cleanHash} (${agreementRatio} agreed).`;
     }
 
     const evidence: Evidence = {
@@ -451,8 +456,24 @@ export class ConsensusProvider implements IEvidenceProvider {
       status: quorumReached ? "verified" : status === "failed" ? "failed" : "received",
       metadata: {
         quorumReached,
+        requiredQuorum: effectiveQuorum,
+        quorumMin: effectiveQuorum,
         agreementRatio,
         consensusDivergence,
+        perNodeAgreement: nodeObservations.map((o) => ({
+          nodeUrl: o.nodeUrl,
+          nodeName: o.nodeName,
+          providerType: o.providerType,
+          status: o.status,
+          agreed: Boolean(
+            bestCluster &&
+              o.status === (bestCluster.snapshot.successful ? "CONFIRMED" : "FAILED") &&
+              o.ledger === bestCluster.snapshot.ledger &&
+              o.envelopeXdrHash === bestCluster.snapshot.envelopeXdrHash
+          ),
+          ledger: o.ledger,
+          latencyMs: o.latencyMs,
+        })),
         ...(consensusDivergence ? { alert: "CONSENSUS_DIVERGENCE" } : {}),
         nodeLatenciesMs: Object.fromEntries(
           nodeObservations.map((o) => [o.nodeUrl, o.latencyMs])
@@ -467,7 +488,7 @@ export class ConsensusProvider implements IEvidenceProvider {
 
     return {
       status,
-      expected: `${this.requiredQuorum}/${totalNodes} multi-provider consensus on SUCCESS & XDR hash`,
+      expected: `${effectiveQuorum}/${totalNodes} multi-provider consensus on SUCCESS & XDR hash`,
       observed: quorumReached
         ? `${agreementRatio} quorum confirmed (ledger ${bestCluster?.snapshot.ledger})`
         : consensusDivergence
@@ -488,7 +509,7 @@ export class ConsensusProvider implements IEvidenceProvider {
   async verify(
     requirement: Requirement,
     claims: WorkerClaim[],
-    _context: VerificationContext
+    context: VerificationContext
   ): Promise<ConsensusEvidenceResult> {
     const txHashClaim = claims.find(
       (c) => c.value && typeof (c.value as { txHash?: string }).txHash === "string"
@@ -512,7 +533,7 @@ export class ConsensusProvider implements IEvidenceProvider {
       };
     }
 
-    return this.verifyTransactionQuorum(txHash, requirement.id);
+    return this.verifyTransactionQuorum(txHash, requirement.id, context.options?.quorumMin);
   }
 }
 

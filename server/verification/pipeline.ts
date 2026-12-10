@@ -44,10 +44,16 @@ export class VerificationPipeline {
     );
 
     // 3. Deterministic Check Engine
+    const mergedOptions: VerificationContext["options"] = {
+      ...contextOptions,
+      ...(request.options?.quorumMin !== undefined
+        ? { quorumMin: request.options.quorumMin }
+        : {}),
+    };
     const context: VerificationContext = {
       task: request.task,
       workerOutput: request.worker.output,
-      options: contextOptions,
+      options: Object.keys(mergedOptions).length > 0 ? mergedOptions : undefined,
     };
 
     const {

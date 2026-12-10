@@ -41,6 +41,7 @@ export const VerificationRequestSchema = z
       .object({
         evidenceSources: z.array(z.string()).optional(),
         maxAttempts: z.number().int().positive().optional(),
+        quorumMin: z.number().int().min(1, "quorumMin must be a positive integer >= 1").optional(),
         webhookUrl: z.string().url("Invalid webhook URL").optional(),
         deterministicOverride: z
           .object({
