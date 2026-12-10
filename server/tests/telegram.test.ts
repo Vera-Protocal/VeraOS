@@ -620,3 +620,82 @@ test("Telegram Bot Invite Gating: Uninvited user callback query is rejected", as
 });
 
 
+
+test("Telegram Bot /metrics: returns live verification totals, pass rate, latency, and Stellar network", async () => {
+  defaultRepository.clear();
+  await defaultRepository.create({
+    id: "ver_metrics_pass_1",
+    displayId: "VER-M1",
+    task: "Pay 5 USDC",
+    worker: { output: "Paid 5 USDC" },
+    requirements: [],
+    claims: [],
+    evidence: [],
+    checks: [],
+    verdict: {
+      status: "VERIFIED",
+      passed: 1,
+      failed: 0,
+      unverifiable: 0,
+      total: 1,
+      summary: "Verified",
+      failureReasons: [],
+    },
+    attempt: 1,
+    maxAttempts: 3,
+    latencyMs: 120,
+    createdAt: new Date().toISOString(),
+  });
+  await defaultRepository.create({
+    id: "ver_metrics_fail_2",
+    displayId: "VER-M2",
+    task: "Pay 10 USDC",
+    worker: { output: "Paid 1 USDC" },
+    requirements: [],
+    claims: [],
+    evidence: [],
+    checks: [],
+    verdict: {
+      status: "FAILED",
+      passed: 0,
+      failed: 1,
+      unverifiable: 0,
+      total: 1,
+      summary: "Failed",
+      failureReasons: ["Amount mismatch"],
+    },
+    attempt: 1,
+    maxAttempts: 3,
+    latencyMs: 280,
+    createdAt: new Date().toISOString(),
+  });
+
+  const metricsBot = new VeraTelegramBot("", "http://localhost:3001");
+  await defaultVeraDb.upsertInvitedUser({
+    id: "usr_metrics_op",
+    telegram_id: "777001",
+    first_name: "Operator",
+    status: "ACTIVE",
+    invite_code: "VERA-OFFICIAL",
+    created_at: new Date().toISOString(),
+  });
+
+  const res = await metricsBot.handleUpdate({
+    update_id: 9010,
+    message: {
+      message_id: 9010,
+      from: { id: 777001, first_name: "Operator" },
+      chat: { id: 777001, type: "private" },
+      date: Math.floor(Date.now() / 1000),
+      text: "/metrics",
+    },
+  });
+
+  assert.equal(res.handled, true);
+  assert.ok(res.reply?.includes("Total Verifications: 2"));
+  assert.ok(res.reply?.includes("Passed (VERIFIED): 1"));
+  assert.ok(res.reply?.includes("Failed (FAILED): 1"));
+  assert.ok(res.reply?.includes("Pass Rate: 50.0%"));
+  assert.ok(res.reply?.includes("Average Latency: 200 ms"));
+  assert.ok(res.reply?.includes("Active Network: Stellar"));
+});
