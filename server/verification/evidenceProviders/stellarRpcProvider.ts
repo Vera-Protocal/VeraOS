@@ -72,6 +72,14 @@ export interface IStellarEvidenceProvider extends EvidenceProvider {
   registerMockTrade(hash: string, verification: Partial<StellarTradeVerification>): void;
 }
 
+export const DEFAULT_TX_CACHE_MAX_ENTRIES = 500;
+export const DEFAULT_TX_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+
+interface TxCacheEntry {
+  data: StellarRpcTransactionData;
+  expiresAt: number;
+}
+
 export class StellarRpcProvider implements IStellarEvidenceProvider {
   name = "StellarRpcProvider";
   rpcUrl: string;
@@ -80,15 +88,21 @@ export class StellarRpcProvider implements IStellarEvidenceProvider {
 
   private mockRegistry = new Map<string, Partial<StellarPaymentVerification>>();
   private mockTradeRegistry = new Map<string, Partial<StellarTradeVerification>>();
+  private txCache = new Map<string, TxCacheEntry>();
+  private txCacheMaxEntries: number;
+  private txCacheTtlMs: number;
 
   constructor(
     rpcUrl = process.env.STELLAR_RPC_URL || "https://soroban-testnet.stellar.org",
     horizonUrl = process.env.STELLAR_HORIZON_URL || "https://horizon-testnet.stellar.org",
-    networkPassphrase = process.env.STELLAR_NETWORK_PASSPHRASE || Networks.TESTNET
+    networkPassphrase = process.env.STELLAR_NETWORK_PASSPHRASE || Networks.TESTNET,
+    cacheOptions?: { maxEntries?: number; ttlMs?: number }
   ) {
     this.rpcUrl = rpcUrl;
     this.horizonUrl = horizonUrl;
     this.networkPassphrase = networkPassphrase;
+    this.txCacheMaxEntries = Math.max(1, cacheOptions?.maxEntries ?? DEFAULT_TX_CACHE_MAX_ENTRIES);
+    this.txCacheTtlMs = Math.max(1, cacheOptions?.ttlMs ?? DEFAULT_TX_CACHE_TTL_MS);
 
     // Pre-populate standard offline mock fixtures
     this.registerMockTransaction("0x8a7b3c21a4de99f2b1892f3900a41cd", {
@@ -175,8 +189,52 @@ export class StellarRpcProvider implements IStellarEvidenceProvider {
    * Independently retrieves transaction data directly from Stellar RPC getTransaction
    * and decodes the transaction envelope XDR.
    */
+  clearTxCache(): void {
+    this.txCache.clear();
+  }
+
+  getTxCacheSize(): number {
+    return this.txCache.size;
+  }
+
+  private getCachedTransaction(cleanHash: string): StellarRpcTransactionData | null {
+    const entry = this.txCache.get(cleanHash);
+    if (!entry) return null;
+    if (Date.now() >= entry.expiresAt) {
+      this.txCache.delete(cleanHash);
+      return null;
+    }
+    // Refresh recency for LRU eviction order
+    this.txCache.delete(cleanHash);
+    this.txCache.set(cleanHash, entry);
+    return entry.data;
+  }
+
+  private setCachedTransaction(cleanHash: string, data: StellarRpcTransactionData): void {
+    // Only cache finalized SUCCESS transactions
+    if (!data.exists || !data.successful) return;
+    if (this.txCache.has(cleanHash)) {
+      this.txCache.delete(cleanHash);
+    } else if (this.txCache.size >= this.txCacheMaxEntries) {
+      const oldestKey = this.txCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.txCache.delete(oldestKey);
+      }
+    }
+    this.txCache.set(cleanHash, {
+      data,
+      expiresAt: Date.now() + this.txCacheTtlMs,
+    });
+  }
+
   async getTransaction(hash: string): Promise<StellarRpcTransactionData | null> {
     const cleanHash = this.normalizeHash(hash);
+
+    // 0. Check in-memory TTL LRU cache for finalized SUCCESS transactions
+    const cached = this.getCachedTransaction(cleanHash);
+    if (cached) {
+      return cached;
+    }
 
     // 1. Check mock registry if set
     if (this.mockRegistry.has(cleanHash)) {
@@ -269,7 +327,7 @@ export class StellarRpcProvider implements IStellarEvidenceProvider {
             }
           }
 
-          return {
+          const rpcTx: StellarRpcTransactionData = {
             hash: cleanHash,
             exists: true,
             successful,
@@ -283,6 +341,8 @@ export class StellarRpcProvider implements IStellarEvidenceProvider {
             operationType,
             rawOperation,
           };
+          this.setCachedTransaction(cleanHash, rpcTx);
+          return rpcTx;
         }
       }
     } catch {
@@ -345,7 +405,7 @@ export class StellarRpcProvider implements IStellarEvidenceProvider {
         }
       }
 
-      return {
+      const horizonTx: StellarRpcTransactionData = {
         hash: cleanHash,
         exists: true,
         successful: txData.successful,
@@ -361,6 +421,8 @@ export class StellarRpcProvider implements IStellarEvidenceProvider {
         operationType,
         rawOperation,
       };
+      this.setCachedTransaction(cleanHash, horizonTx);
+      return horizonTx;
     } catch {
       // If live queries failed due to network error or timeout, check known benchmark fixtures as offline fallback
       if (cleanHash === "108822f67b10e3ad38db576d60712939c1bdbe372c9d4729928d613605682759") {
