@@ -1,3 +1,4 @@
+import { defaultRepository } from "../storage/memoryRepository.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import dns from "node:dns";
 import { TelegramUpdateSchema } from "../types/schemas.js";
@@ -596,10 +597,50 @@ export class VeraTelegramBot {
       case "/explain":
       case "/ask":
         return this.handleExplainCommand(chatId, userId, arg);
+      case "/metrics":
+        return this.handleMetricsCommand(chatId);
       default:
         // Ignore unhandled commands
         return { handled: false };
     }
+  }
+
+  // --- Command: /metrics ---
+  private async handleMetricsCommand(chatId: number): Promise<{ handled: boolean; reply: string }> {
+    const records = await defaultRepository.list();
+    const total = records.length;
+    const passed = records.filter(
+      (r) => r.verdict?.status === "VERIFIED" || r.status === "PASSED"
+    ).length;
+    const failed = records.filter(
+      (r) => r.verdict?.status === "FAILED" || r.status === "FAILED"
+    ).length;
+    const other = Math.max(0, total - passed - failed);
+    const passRate = total > 0 ? ((passed / total) * 100).toFixed(1) : "0.0";
+
+    const latencies = records
+      .map((r) => (typeof r.latencyMs === "number" && Number.isFinite(r.latencyMs) ? r.latencyMs : null))
+      .filter((v): v is number => v !== null);
+    const avgLatencyMs =
+      latencies.length > 0
+        ? Math.round(latencies.reduce((sum, v) => sum + v, 0) / latencies.length)
+        : 0;
+
+    const network = (process.env.STELLAR_NETWORK || "testnet").toLowerCase();
+    const networkLabel = network === "mainnet" || network === "public" ? "Stellar Mainnet" : "Stellar Testnet";
+
+    const reply =
+      "📊 VeraOS Operator Metrics\n\n" +
+      `Total Verifications: ${total}\n` +
+      `Passed (VERIFIED): ${passed}\n` +
+      `Failed (FAILED): ${failed}\n` +
+      (other > 0 ? `Other / Pending: ${other}\n` : "") +
+      `Pass Rate: ${passRate}%\n` +
+      `Average Latency: ${avgLatencyMs} ms\n` +
+      `Active Network: ${networkLabel}`;
+
+    await this.sendMessage(chatId, reply);
+    return { handled: true, reply };
   }
 
   // --- Command: /start ---
