@@ -13,6 +13,7 @@ import {
 } from "../types/schemas.js";
 import { defaultVeraDb } from "../db/database.js";
 import { AuthService } from "../auth/authService.js";
+import { getReadinessReport } from "./health.js";
 
 try {
   process.loadEnvFile?.();
@@ -127,7 +128,16 @@ export async function handleApiRequest(
 
   const isVerify = pathname.startsWith("/v1/verify");
   const isWebhook = pathname.startsWith("/telegram/webhook") || pathname.startsWith("/v1/telegram/webhook");
-  const isHealth = pathname === "/health" || pathname === "/v1/health" || pathname === "/api/health";
+  const isHealth =
+    pathname === "/health" ||
+    pathname === "/v1/health" ||
+    pathname === "/api/health" ||
+    pathname === "/health/live" ||
+    pathname === "/v1/health/live" ||
+    pathname === "/api/health/live" ||
+    pathname === "/health/ready" ||
+    pathname === "/v1/health/ready" ||
+    pathname === "/api/health/ready";
   const isAuth = pathname.startsWith("/v1/auth");
   const isInvite = pathname.startsWith("/v1/invite");
   const isAgent = pathname.startsWith("/v1/agents");
@@ -566,6 +576,39 @@ export async function handleApiRequest(
         sendJson(res, 500, { error: err?.message || "Delete failed" });
         return true;
       }
+    }
+
+    // ----------------------------------------------------
+    // GET /health/live (fast liveness probe)
+    // ----------------------------------------------------
+    if (
+      (pathname === "/health/live" ||
+        pathname === "/v1/health/live" ||
+        pathname === "/api/health/live") &&
+      req.method === "GET"
+    ) {
+      sendJson(res, 200, {
+        status: "ok",
+        alive: true,
+        timestamp: new Date().toISOString(),
+        uptimeSeconds: Math.floor(process.uptime()),
+        version: "0.2.0",
+      });
+      return true;
+    }
+
+    // ----------------------------------------------------
+    // GET /health/ready (deep dependency readiness probe)
+    // ----------------------------------------------------
+    if (
+      (pathname === "/health/ready" ||
+        pathname === "/v1/health/ready" ||
+        pathname === "/api/health/ready") &&
+      req.method === "GET"
+    ) {
+      const report = await getReadinessReport();
+      sendJson(res, report.status === "ready" ? 200 : 503, report);
+      return true;
     }
 
     // ----------------------------------------------------
