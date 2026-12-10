@@ -103,3 +103,132 @@ test("Live Stellar RPC Test 3: ACCEPTANCE TEST — Valid Worker (Claims 5 USDC, 
   assert.ok(stellarEvidence, "Independent Stellar RPC evidence recorded");
   assert.equal((stellarEvidence.value as any).amount, 5.0, "Captured exactly 5.0 USDC");
 });
+
+// --- Issue #121: Bounded LRU + TTL cache for finalized SUCCESS Stellar transactions ---
+test("StellarRpcProvider caches finalized SUCCESS transactions and avoids duplicate fetch calls", async () => {
+  const { StellarRpcProvider } = await import("../verification/evidenceProviders/stellarRpcProvider.js");
+  const provider = new StellarRpcProvider("https://rpc.mock.local", "https://horizon.mock.local", undefined, {
+    maxEntries: 2,
+    ttlMs: 5 * 60 * 1000,
+  });
+
+  const origFetch = globalThis.fetch;
+  let fetchCalls = 0;
+
+  try {
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      fetchCalls++;
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("rpc.mock.local")) {
+        return new Response(JSON.stringify({ result: { status: "NOT_FOUND" } }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/operations")) {
+        return new Response(
+          JSON.stringify({
+            _embedded: {
+              records: [
+                {
+                  type: "payment",
+                  to: "GCEYAUYCI3WTE5GOD7CDLRJQPATQCLHMXY4Q3CEQ64RP5SVDWPFF5L2L",
+                  amount: "12.5000000",
+                  asset_type: "native",
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      const isFailed = url.includes("dead0000");
+      return new Response(
+        JSON.stringify({
+          id: "tx",
+          hash: isFailed ? "dead0000" : "cafe1111",
+          successful: !isFailed,
+          ledger: 5000000,
+          created_at: "2026-12-10T00:00:00Z",
+          source_account: "GA2SOFSTFQWU2XIETN6DIGSYCYERV5LFS46IUMIAQQQETTRLDAUBGEQD",
+          fee_charged: "100",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }) as typeof fetch;
+
+    // First lookup hits network (RPC + Horizon tx + Horizon ops = 3 fetches)
+    const first = await provider.getTransaction("cafe1111");
+    assert.ok(first);
+    assert.equal(first.successful, true);
+    assert.equal(first.amount, 12.5);
+    assert.equal(provider.getTxCacheSize(), 1);
+    const callsAfterFirst = fetchCalls;
+
+    // Second lookup for same hash is served from cache with 0 additional fetches
+    const second = await provider.getTransaction("0xCAFE1111");
+    assert.ok(second);
+    assert.equal(second.hash, "cafe1111");
+    assert.equal(fetchCalls, callsAfterFirst);
+
+    // Failed transactions must NOT be cached
+    const failed1 = await provider.getTransaction("dead0000");
+    assert.ok(failed1);
+    assert.equal(failed1.successful, false);
+    assert.equal(provider.getTxCacheSize(), 1);
+    const callsAfterFailed1 = fetchCalls;
+    await provider.getTransaction("dead0000");
+    assert.ok(fetchCalls > callsAfterFailed1, "Failed transaction should not be served from cache");
+
+    // LRU eviction respects maxEntries=2
+    await provider.getTransaction("cafe2222");
+    await provider.getTransaction("cafe3333");
+    assert.equal(provider.getTxCacheSize(), 2);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("StellarRpcProvider evicts expired cache entries after TTL elapses", async () => {
+  const { StellarRpcProvider } = await import("../verification/evidenceProviders/stellarRpcProvider.js");
+  const provider = new StellarRpcProvider("https://rpc.mock.local", "https://horizon.mock.local", undefined, {
+    maxEntries: 10,
+    ttlMs: 15,
+  });
+
+  const origFetch = globalThis.fetch;
+  let fetchCalls = 0;
+
+  try {
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      fetchCalls++;
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("rpc.mock.local")) {
+        return new Response(JSON.stringify({ result: { status: "NOT_FOUND" } }), { status: 200 });
+      }
+      if (url.endsWith("/operations")) {
+        return new Response(JSON.stringify({ _embedded: { records: [] } }), { status: 200 });
+      }
+      return new Response(
+        JSON.stringify({
+          id: "ttl",
+          hash: "beef9999",
+          successful: true,
+          ledger: 5000001,
+          created_at: "2026-12-10T00:00:00Z",
+          source_account: "GA2SOFSTFQWU2XIETN6DIGSYCYERV5LFS46IUMIAQQQETTRLDAUBGEQD",
+          fee_charged: "100",
+        }),
+        { status: 200 }
+      );
+    }) as typeof fetch;
+
+    await provider.getTransaction("beef9999");
+    const callsAfterFirst = fetchCalls;
+    await new Promise((r) => setTimeout(r, 25));
+    await provider.getTransaction("beef9999");
+    assert.ok(fetchCalls > callsAfterFirst, "Expired cache entry should trigger fresh fetch");
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
