@@ -46,11 +46,104 @@ function syncEnvToken(): void {
 
 
 
+export const DEFAULT_MAX_BODY_BYTES = 1_048_576; // 1 MiB
+export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000; // 30 seconds
+
+export class PayloadTooLargeError extends Error {
+  public readonly statusCode = 413;
+  public readonly maxBytes: number;
+  public readonly receivedBytes: number;
+
+  constructor(maxBytes: number, receivedBytes: number) {
+    super(`Request body exceeds maximum allowed size of ${maxBytes} bytes`);
+    this.name = "PayloadTooLargeError";
+    this.maxBytes = maxBytes;
+    this.receivedBytes = receivedBytes;
+  }
+}
+
+export class RequestTimeoutError extends Error {
+  public readonly statusCode = 408;
+  public readonly timeoutMs: number;
+
+  constructor(timeoutMs: number) {
+    super(`Request body timed out after ${timeoutMs}ms`);
+    this.name = "RequestTimeoutError";
+    this.timeoutMs = timeoutMs;
+  }
+}
+
+export interface ParseJsonBodyOptions {
+  maxBytes?: number;
+  timeoutMs?: number;
+}
+
+function resolveMaxBodyBytes(override?: number): number {
+  if (typeof override === "number" && Number.isFinite(override) && override > 0) {
+    return Math.floor(override);
+  }
+  const envVal = Number(process.env.MAX_REQUEST_BODY_BYTES);
+  if (Number.isFinite(envVal) && envVal > 0) {
+    return Math.floor(envVal);
+  }
+  return DEFAULT_MAX_BODY_BYTES;
+}
+
+function resolveRequestTimeoutMs(override?: number): number {
+  if (typeof override === "number" && Number.isFinite(override) && override > 0) {
+    return Math.floor(override);
+  }
+  const envVal = Number(process.env.REQUEST_TIMEOUT_MS);
+  if (Number.isFinite(envVal) && envVal > 0) {
+    return Math.floor(envVal);
+  }
+  return DEFAULT_REQUEST_TIMEOUT_MS;
+}
+
+function sendBodyGuardError(res: ServerResponse, err: unknown): boolean {
+  if (err instanceof PayloadTooLargeError) {
+    sendJson(res, 413, {
+      error: "Payload Too Large",
+      message: err.message,
+      maxBytes: err.maxBytes,
+    });
+    return true;
+  }
+  if (err instanceof RequestTimeoutError) {
+    sendJson(res, 408, {
+      error: "Request Timeout",
+      message: err.message,
+      timeoutMs: err.timeoutMs,
+    });
+    return true;
+  }
+  return false;
+}
+
 // Helper to parse JSON body from incoming request (supports Vercel pre-parsed req.body and raw streams)
-async function parseJsonBody<T>(req: IncomingMessage): Promise<T> {
+// Enforces max request body byte size (default 1 MiB -> 413) and body read timeout (default 30s -> 408).
+export async function parseJsonBody<T>(
+  req: IncomingMessage,
+  options?: ParseJsonBodyOptions
+): Promise<T> {
+  const maxBytes = resolveMaxBodyBytes(options?.maxBytes);
+  const timeoutMs = resolveRequestTimeoutMs(options?.timeoutMs);
+
+  const contentLengthHeader = req.headers?.["content-length"];
+  if (contentLengthHeader !== undefined) {
+    const declaredLength = Number(Array.isArray(contentLengthHeader) ? contentLengthHeader[0] : contentLengthHeader);
+    if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+      throw new PayloadTooLargeError(maxBytes, declaredLength);
+    }
+  }
+
   const preParsed = (req as IncomingMessage & { body?: unknown }).body;
   if (preParsed !== undefined) {
     if (typeof preParsed === "string") {
+      const byteLen = Buffer.byteLength(preParsed, "utf-8");
+      if (byteLen > maxBytes) {
+        throw new PayloadTooLargeError(maxBytes, byteLen);
+      }
       if (!preParsed.trim()) return {} as T;
       try {
         return JSON.parse(preParsed) as T;
@@ -59,6 +152,9 @@ async function parseJsonBody<T>(req: IncomingMessage): Promise<T> {
       }
     }
     if (Buffer.isBuffer(preParsed)) {
+      if (preParsed.byteLength > maxBytes) {
+        throw new PayloadTooLargeError(maxBytes, preParsed.byteLength);
+      }
       const str = preParsed.toString("utf-8");
       if (!str.trim()) return {} as T;
       try {
@@ -68,16 +164,55 @@ async function parseJsonBody<T>(req: IncomingMessage): Promise<T> {
       }
     }
     if (typeof preParsed === "object" && preParsed !== null) {
+      const serializedBytes = Buffer.byteLength(JSON.stringify(preParsed), "utf-8");
+      if (serializedBytes > maxBytes) {
+        throw new PayloadTooLargeError(maxBytes, serializedBytes);
+      }
       return preParsed as T;
     }
   }
 
   return new Promise((resolve, reject) => {
-    let data = "";
-    req.on("data", (chunk) => {
-      data += chunk;
-    });
-    req.on("end", () => {
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    let settled = false;
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      req.removeListener("data", onData);
+      req.removeListener("end", onEnd);
+      req.removeListener("error", onError);
+      req.removeListener("aborted", onAborted);
+    };
+
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    const timer = setTimeout(() => {
+      fail(new RequestTimeoutError(timeoutMs));
+    }, timeoutMs);
+
+
+    const onData = (chunk: Buffer | string) => {
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, "utf-8");
+      totalBytes += buf.byteLength;
+      if (totalBytes > maxBytes) {
+        fail(new PayloadTooLargeError(maxBytes, totalBytes));
+        return;
+      }
+      chunks.push(buf);
+    };
+
+    const onEnd = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      const data = Buffer.concat(chunks).toString("utf-8");
       if (!data.trim()) {
         resolve({} as T);
         return;
@@ -87,8 +222,20 @@ async function parseJsonBody<T>(req: IncomingMessage): Promise<T> {
       } catch {
         reject(new Error("Malformed JSON payload"));
       }
-    });
-    req.on("error", reject);
+    };
+
+    const onError = (err: Error) => {
+      fail(err);
+    };
+
+    const onAborted = () => {
+      fail(new Error("Request aborted by client"));
+    };
+
+    req.on("data", onData);
+    req.on("end", onEnd);
+    req.on("error", onError);
+    req.on("aborted", onAborted);
   });
 }
 
@@ -166,6 +313,7 @@ export async function handleApiRequest(
           sendJson(res, 200, { ok: true, handled: result.handled, reply: result.reply });
           return true;
         } catch (err: any) {
+          if (sendBodyGuardError(res, err)) return true;
           sendJson(res, 400, { error: "Invalid Telegram payload", message: err?.message });
           return true;
         }
@@ -198,6 +346,7 @@ export async function handleApiRequest(
         sendJson(res, 200, result);
         return true;
       } catch (err: any) {
+        if (sendBodyGuardError(res, err)) return true;
         sendJson(res, 400, { error: err?.message || "Google authentication failed" });
         return true;
       }
@@ -210,6 +359,7 @@ export async function handleApiRequest(
         sendJson(res, 200, result);
         return true;
       } catch (err: any) {
+        if (sendBodyGuardError(res, err)) return true;
         sendJson(res, 401, { error: err?.message || "Login failed" });
         return true;
       }
@@ -222,6 +372,7 @@ export async function handleApiRequest(
         sendJson(res, 201, result);
         return true;
       } catch (err: any) {
+        if (sendBodyGuardError(res, err)) return true;
         sendJson(res, 400, { error: err?.message || "Signup failed" });
         return true;
       }
@@ -247,6 +398,7 @@ export async function handleApiRequest(
         });
         return true;
       } catch (err: any) {
+        if (sendBodyGuardError(res, err)) return true;
         sendJson(res, 500, { success: false, message: err?.message || "Failed to generate passcode" });
         return true;
       }
@@ -287,6 +439,7 @@ export async function handleApiRequest(
         });
         return true;
       } catch (err: any) {
+        if (sendBodyGuardError(res, err)) return true;
         sendJson(res, 500, { success: false, message: err?.message || "Verification error" });
         return true;
       }
@@ -307,6 +460,7 @@ export async function handleApiRequest(
         });
         return true;
       } catch (err: any) {
+        if (sendBodyGuardError(res, err)) return true;
         sendJson(res, 500, { success: false, message: err?.message || "Failed to generate code" });
         return true;
       }
@@ -350,6 +504,7 @@ export async function handleApiRequest(
         sendJson(res, 200, { ok: true, user: safeUser });
         return true;
       } catch (err: any) {
+        if (sendBodyGuardError(res, err)) return true;
         sendJson(res, 500, { error: err?.message || "Failed to retrieve account details" });
         return true;
       }
@@ -367,6 +522,7 @@ export async function handleApiRequest(
         sendJson(res, 200, { success: true, user: updated, message: "Profile updated successfully." });
         return true;
       } catch (err: any) {
+        if (sendBodyGuardError(res, err)) return true;
         sendJson(res, 400, { error: err?.message || "Failed to update profile." });
         return true;
       }
@@ -384,6 +540,7 @@ export async function handleApiRequest(
         sendJson(res, 200, { success: true, apiKey: newApiKey, message: "New API key generated." });
         return true;
       } catch (err: any) {
+        if (sendBodyGuardError(res, err)) return true;
         sendJson(res, 400, { error: err?.message || "Failed to regenerate API key." });
         return true;
       }
@@ -401,6 +558,7 @@ export async function handleApiRequest(
         sendJson(res, 200, result);
         return true;
       } catch (err: any) {
+        if (sendBodyGuardError(res, err)) return true;
         sendJson(res, 400, { error: err?.message || "Failed to update password." });
         return true;
       }
@@ -423,6 +581,7 @@ export async function handleApiRequest(
         sendJson(res, 200, { success: true, walletAddress: body.walletAddress, message: "Wallet linked successfully." });
         return true;
       } catch (err: any) {
+        if (sendBodyGuardError(res, err)) return true;
         sendJson(res, 400, { error: err?.message || "Wallet operation failed." });
         return true;
       }
@@ -438,6 +597,7 @@ export async function handleApiRequest(
         sendJson(res, 200, agents);
         return true;
       } catch (err: any) {
+        if (sendBodyGuardError(res, err)) return true;
         sendJson(res, 500, { error: err?.message || "Failed to list agents" });
         return true;
       }
@@ -487,6 +647,7 @@ export async function handleApiRequest(
         sendJson(res, 201, agent);
         return true;
       } catch (err: any) {
+        if (sendBodyGuardError(res, err)) return true;
         sendJson(res, 400, { error: err?.message || "Failed to connect agent." });
         return true;
       }
@@ -535,6 +696,7 @@ export async function handleApiRequest(
         });
         return true;
       } catch (err: any) {
+        if (sendBodyGuardError(res, err)) return true;
         sendJson(res, 500, { error: err?.message || "Real-time verification failed" });
         return true;
       }
@@ -549,6 +711,7 @@ export async function handleApiRequest(
         sendJson(res, 200, { success: true, status: "NOT_CONNECTED", message: `Agent ${agentId} disconnected.` });
         return true;
       } catch (err: any) {
+        if (sendBodyGuardError(res, err)) return true;
         sendJson(res, 500, { error: err?.message || "Disconnect failed" });
         return true;
       }
@@ -563,6 +726,7 @@ export async function handleApiRequest(
         sendJson(res, 200, { success: true, message: `Agent ${agentId} removed.` });
         return true;
       } catch (err: any) {
+        if (sendBodyGuardError(res, err)) return true;
         sendJson(res, 500, { error: err?.message || "Delete failed" });
         return true;
       }
@@ -673,6 +837,7 @@ export async function handleApiRequest(
               signal: AbortSignal.timeout(5000),
             });
           } catch (webhookErr) {
+            if (sendBodyGuardError(res, webhookErr)) return true;
             console.error(`[Webhook] Failed to dispatch verification callback to ${webhookUrl}:`, webhookErr);
           }
         });
@@ -906,6 +1071,7 @@ export async function handleApiRequest(
 
     return false;
   } catch (err) {
+    if (sendBodyGuardError(res, err)) return true;
     const message = err instanceof Error ? err.message : "Internal verification engine error";
     sendJson(res, 500, {
       error: "Internal Error",
