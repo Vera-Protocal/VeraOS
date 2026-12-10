@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import path from "node:path";
 import handler from "../../api/entry.js";
 
 function createMockReqRes(options: {
@@ -135,4 +137,34 @@ test("Vercel Gateway: POST /v1/verify handles pre-parsed req.body without stream
   assert.equal(result.status, 201);
   assert.ok(result.body.id);
   assert.equal(result.body.verdict.status, "VERIFIED");
+});
+
+test("Vercel Config: includes strict Content-Security-Policy and Permissions-Policy headers", () => {
+  const vercelPath = path.resolve(process.cwd(), "vercel.json");
+  const config = JSON.parse(fs.readFileSync(vercelPath, "utf-8")) as {
+    headers: Array<{ source: string; headers: Array<{ key: string; value: string }> }>;
+  };
+
+  const globalRule = config.headers.find((rule) => rule.source === "/(.*)");
+  assert.ok(globalRule, "Expected global /(.*) header rule in vercel.json");
+
+  const headerMap = new Map(globalRule.headers.map((h) => [h.key, h.value]));
+  const csp = headerMap.get("Content-Security-Policy");
+  const permissions = headerMap.get("Permissions-Policy");
+
+  assert.ok(csp, "Expected Content-Security-Policy header");
+  assert.ok(csp.includes("default-src 'self'"));
+  assert.ok(csp.includes("https://fonts.googleapis.com"));
+  assert.ok(csp.includes("https://fonts.gstatic.com"));
+  assert.ok(csp.includes("https://*.supabase.co"));
+  assert.ok(csp.includes("https://accounts.google.com"));
+  assert.ok(csp.includes("https://horizon-testnet.stellar.org"));
+  assert.ok(csp.includes("https://soroban-testnet.stellar.org"));
+  assert.ok(csp.includes("object-src 'none'"));
+  assert.ok(csp.includes("frame-ancestors 'none'"));
+
+  assert.ok(permissions, "Expected Permissions-Policy header");
+  assert.ok(permissions.includes("camera=()"));
+  assert.ok(permissions.includes("microphone=()"));
+  assert.ok(permissions.includes("geolocation=()"));
 });
