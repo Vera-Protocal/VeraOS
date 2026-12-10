@@ -878,6 +878,49 @@ def submit_task_for_verification(task_prompt: str, agent_output: str, tx_hash: s
         return False`}
                 />
               </div>
+
+              {/* 3. Runnable End-to-End Repository Examples */}
+              <div className="flex flex-col gap-3 pt-4 border-t border-[#E8E4DC]">
+                <div className="flex items-center gap-2">
+                  <span className="material-symbols-outlined text-[20px] text-[#1D7A46]">integration_instructions</span>
+                  <h3 className="font-heading font-bold text-base text-[#191513]">
+                    Runnable End-to-End Agent Examples
+                  </h3>
+                </div>
+                <p className="text-xs text-[#6B635B] leading-relaxed">
+                  Clone the repository and run copy-pasteable mock or live Stellar Testnet agent workflows with automatic remediation loops:
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <a
+                    href={`${GITHUB_REPO_URL}/tree/main/examples/elizaos-stellar-agent`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="p-4 rounded-xl bg-[#FAF8F5] hover:bg-[#F3EFE8] border border-[#E8E4DC] hover:border-[#D97736] transition-all flex flex-col gap-1.5"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-heading font-bold text-xs text-[#191513]">ElizaOS Stellar Settlement Agent</span>
+                      <span className="text-[10px] font-mono text-[#D97736]">examples/elizaos-stellar-agent ↗</span>
+                    </div>
+                    <span className="text-[11px] text-[#6B635B] leading-relaxed">
+                      ElizaOS action handler gating USDC settlement on Stellar Testnet via POST /v1/verify with mock &amp; live modes.
+                    </span>
+                  </a>
+                  <a
+                    href={`${GITHUB_REPO_URL}/tree/main/examples/langgraph-audit-agent`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="p-4 rounded-xl bg-[#FAF8F5] hover:bg-[#F3EFE8] border border-[#E8E4DC] hover:border-[#D97736] transition-all flex flex-col gap-1.5"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-heading font-bold text-xs text-[#191513]">LangGraph Stateful Audit Agent</span>
+                      <span className="text-[10px] font-mono text-[#D97736]">examples/langgraph-audit-agent ↗</span>
+                    </div>
+                    <span className="text-[11px] text-[#6B635B] leading-relaxed">
+                      Stateful directed verification graph with conditional remediation routing and Stellar Testnet verification.
+                    </span>
+                  </a>
+                </div>
+              </div>
             </div>
           )}
 

@@ -273,6 +273,8 @@ All contributions matter — documentation, tests, code reviews, and feature dev
 - [Stellar RPC & Horizon Integration](./docs/STELLAR_INTEGRATION.md)
 - [Telegram Bot Guide](./docs/TELEGRAM_BOT.md)
 - [REST API Reference](./docs/API_REFERENCE.md)
+- [ElizaOS Stellar Agent Example](./examples/elizaos-stellar-agent/README.md)
+- [LangGraph Audit Agent Example](./examples/langgraph-audit-agent/README.md)
 - [Technical Roadmap & Backlog](./docs/CONTRIBUTOR_ROADMAP.md)
 - [Demo Script & Video Narration](./docs/DEMO_SCRIPT.md)
 
