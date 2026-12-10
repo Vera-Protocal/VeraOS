@@ -13,6 +13,7 @@ import {
 } from "../types/schemas.js";
 import { defaultVeraDb } from "../db/database.js";
 import { AuthService } from "../auth/authService.js";
+import { dispatchWebhook } from "./webhooks.js";
 
 try {
   process.loadEnvFile?.();
@@ -663,15 +664,7 @@ export async function handleApiRequest(
         const webhookUrl = normalizedRequest.options.webhookUrl;
         Promise.resolve().then(async () => {
           try {
-            await fetch(webhookUrl, {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                "User-Agent": "VeraOS-Webhook-Dispatcher/0.2.0",
-              },
-              body: JSON.stringify(responsePayload),
-              signal: AbortSignal.timeout(5000),
-            });
+            await dispatchWebhook(webhookUrl, responsePayload);
           } catch (webhookErr) {
             console.error(`[Webhook] Failed to dispatch verification callback to ${webhookUrl}:`, webhookErr);
           }
