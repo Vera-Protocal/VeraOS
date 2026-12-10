@@ -1,3 +1,4 @@
+import { CircuitBreaker } from "../utils/circuitBreaker.js";
 /**
  * VeraOS Natural Language AI Layer (Google Gemini)
  * Maps natural language human requests to deterministic verification actions and conversational answers.
@@ -27,8 +28,18 @@ export interface ParsedAiIntent {
 export class GeminiClient {
   private preferredModel = "gemini-2.0-flash-lite";
   private fallbackModel = "gemini-2.0-flash";
+  readonly circuitBreaker: CircuitBreaker;
 
-  constructor(private apiKey?: string) {}
+  constructor(private apiKey?: string, circuitBreaker?: CircuitBreaker) {
+    this.circuitBreaker =
+      circuitBreaker ??
+      new CircuitBreaker({
+        name: "gemini-client",
+        failureThreshold: 5,
+        resetTimeoutMs: 30_000,
+        callTimeoutMs: 10_000,
+      });
+  }
 
   setApiKey(key: string): void {
     this.apiKey = key.trim();
@@ -79,15 +90,20 @@ export class GeminiClient {
       };
     }
 
-    // Try Gemini API if key is available
+    // Try Gemini API if key is available (guarded by circuit breaker)
     if (this.apiKey) {
-      try {
-        const aiResult = await this.callGeminiApi(text, context);
-        if (aiResult) {
-          return aiResult;
-        }
-      } catch (err) {
-        console.warn("[GeminiClient] Gemini API call failed or rate limited, using deterministic parser:", err);
+      const aiResult = await this.circuitBreaker.execute<ParsedAiIntent | null>(
+        async () => {
+          const result = await this.callGeminiApi(text, context);
+          if (!result) {
+            throw new Error("Gemini API returned empty response");
+          }
+          return result;
+        },
+        () => null
+      );
+      if (aiResult) {
+        return aiResult;
       }
     }
 
