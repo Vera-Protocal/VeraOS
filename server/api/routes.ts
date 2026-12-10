@@ -13,6 +13,13 @@ import {
 } from "../types/schemas.js";
 import { defaultVeraDb } from "../db/database.js";
 import { AuthService } from "../auth/authService.js";
+import {
+  DEFAULT_MAX_BODY_BYTES,
+  PayloadTooLargeError,
+  applyVerifyRateLimit,
+  enforcePayloadSize,
+} from "../middleware/securityGuards.js";
+
 
 try {
   process.loadEnvFile?.();
@@ -47,10 +54,19 @@ function syncEnvToken(): void {
 
 
 // Helper to parse JSON body from incoming request (supports Vercel pre-parsed req.body and raw streams)
-async function parseJsonBody<T>(req: IncomingMessage): Promise<T> {
+async function parseJsonBody<T>(req: IncomingMessage, maxBytes = DEFAULT_MAX_BODY_BYTES): Promise<T> {
+  const contentLengthHeader = req.headers["content-length"];
+  if (contentLengthHeader) {
+    const declaredLength = parseInt(String(contentLengthHeader), 10);
+    if (Number.isFinite(declaredLength)) {
+      enforcePayloadSize(declaredLength, maxBytes);
+    }
+  }
+
   const preParsed = (req as IncomingMessage & { body?: unknown }).body;
   if (preParsed !== undefined) {
     if (typeof preParsed === "string") {
+      enforcePayloadSize(Buffer.byteLength(preParsed, "utf-8"), maxBytes);
       if (!preParsed.trim()) return {} as T;
       try {
         return JSON.parse(preParsed) as T;
@@ -59,6 +75,7 @@ async function parseJsonBody<T>(req: IncomingMessage): Promise<T> {
       }
     }
     if (Buffer.isBuffer(preParsed)) {
+      enforcePayloadSize(preParsed.length, maxBytes);
       const str = preParsed.toString("utf-8");
       if (!str.trim()) return {} as T;
       try {
@@ -68,16 +85,30 @@ async function parseJsonBody<T>(req: IncomingMessage): Promise<T> {
       }
     }
     if (typeof preParsed === "object" && preParsed !== null) {
+      enforcePayloadSize(Buffer.byteLength(JSON.stringify(preParsed), "utf-8"), maxBytes);
       return preParsed as T;
     }
   }
 
   return new Promise((resolve, reject) => {
-    let data = "";
-    req.on("data", (chunk) => {
-      data += chunk;
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    let rejected = false;
+
+    req.on("data", (chunk: Buffer | string) => {
+      if (rejected) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, "utf-8");
+      totalBytes += buf.length;
+      if (totalBytes > maxBytes) {
+        rejected = true;
+        reject(new PayloadTooLargeError(totalBytes, maxBytes));
+        return;
+      }
+      chunks.push(buf);
     });
     req.on("end", () => {
+      if (rejected) return;
+      const data = Buffer.concat(chunks).toString("utf-8");
       if (!data.trim()) {
         resolve({} as T);
         return;
@@ -88,7 +119,9 @@ async function parseJsonBody<T>(req: IncomingMessage): Promise<T> {
         reject(new Error("Malformed JSON payload"));
       }
     });
-    req.on("error", reject);
+    req.on("error", (err) => {
+      if (!rejected) reject(err);
+    });
   });
 }
 
@@ -133,6 +166,19 @@ export async function handleApiRequest(
   const isAgent = pathname.startsWith("/v1/agents");
   if (!isVerify && !isWebhook && !isHealth && !isAuth && !isInvite && !isAgent) {
     return false;
+  }
+
+  // Enforce sliding-window IP/token rate limiting on /v1/verify routes
+  if (isVerify && req.method !== "OPTIONS") {
+    const rl = applyVerifyRateLimit(req, res);
+    if (!rl.allowed) {
+      sendJson(res, 429, {
+        error: "Too Many Requests",
+        message: `Rate limit exceeded (${rl.limit} requests/min). Retry after ${rl.retryAfterSeconds}s.`,
+        retryAfterSeconds: rl.retryAfterSeconds,
+      });
+      return true;
+    }
   }
 
   // Handle CORS Preflight
@@ -618,7 +664,20 @@ export async function handleApiRequest(
     // POST /v1/verify
     // ----------------------------------------------------
     if (pathname === "/v1/verify" && req.method === "POST") {
-      const body = await parseJsonBody<unknown>(req);
+      let body: unknown;
+      try {
+        body = await parseJsonBody<unknown>(req, DEFAULT_MAX_BODY_BYTES);
+      } catch (err) {
+        if (err instanceof PayloadTooLargeError) {
+          sendJson(res, 413, {
+            error: "Payload Too Large",
+            message: err.message,
+            maxBytes: err.maxBytes,
+          });
+          return true;
+        }
+        throw err;
+      }
       const parseResult = VerificationRequestSchema.safeParse(body);
 
       if (!parseResult.success) {
