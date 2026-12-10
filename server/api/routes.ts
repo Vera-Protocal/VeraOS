@@ -1,4 +1,5 @@
 import { IncomingMessage, ServerResponse } from "node:http";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { verificationPipeline } from "../verification/pipeline.js";
@@ -152,10 +153,28 @@ export async function handleApiRequest(
     // ----------------------------------------------------
     if (pathname === "/telegram/webhook" || pathname === "/v1/telegram/webhook") {
       if (req.method === "POST") {
-        const webhookSecret = process.env.TELEGRAM_WEBHOOK_SECRET;
+        const webhookSecret = process.env.TELEGRAM_WEBHOOK_SECRET?.trim() || "";
+        const isProduction =
+          process.env.NODE_ENV === "production" || process.env.VERCEL_ENV === "production";
+        const isWebhookMode = process.env.TELEGRAM_MODE === "webhook";
+
+        if (isProduction && isWebhookMode && !webhookSecret) {
+          sendJson(res, 403, {
+            error: "Forbidden",
+            message: "TELEGRAM_WEBHOOK_SECRET must be configured in production webhook mode",
+          });
+          return true;
+        }
+
         if (webhookSecret) {
-          const receivedToken = req.headers["x-telegram-bot-api-secret-token"];
-          if (receivedToken !== webhookSecret) {
+          const rawHeader = req.headers["x-telegram-bot-api-secret-token"];
+          const receivedToken = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
+          const expectedBuf = Buffer.from(webhookSecret, "utf-8");
+          const receivedBuf = Buffer.from(typeof receivedToken === "string" ? receivedToken : "", "utf-8");
+          const isValidToken =
+            expectedBuf.length === receivedBuf.length &&
+            crypto.timingSafeEqual(expectedBuf, receivedBuf);
+          if (!isValidToken) {
             sendJson(res, 403, { error: "Forbidden", message: "Invalid webhook secret token" });
             return true;
           }

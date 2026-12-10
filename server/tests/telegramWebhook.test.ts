@@ -138,3 +138,84 @@ test("Telegram Webhook Gateway: POST /v1/telegram/webhook validates secret token
     process.env.TELEGRAM_WEBHOOK_SECRET = previousSecret;
   }
 });
+
+test("Telegram Webhook Gateway: rejects requests with 403 when TELEGRAM_WEBHOOK_SECRET is unset in production webhook mode", async () => {
+  const prevSecret = process.env.TELEGRAM_WEBHOOK_SECRET;
+  const prevNodeEnv = process.env.NODE_ENV;
+  const prevVercelEnv = process.env.VERCEL_ENV;
+  const prevMode = process.env.TELEGRAM_MODE;
+  try {
+    delete process.env.TELEGRAM_WEBHOOK_SECRET;
+    process.env.NODE_ENV = "production";
+    delete process.env.VERCEL_ENV;
+    process.env.TELEGRAM_MODE = "webhook";
+
+    const unauthenticated = createMockReqRes({
+      method: "POST",
+      url: "/telegram/webhook",
+      body: { update_id: 888010 },
+    });
+
+    const handled = await handleApiRequest(unauthenticated.req, unauthenticated.res);
+    assert.equal(handled, true);
+    assert.equal(unauthenticated.res.statusCode, 403);
+    assert.equal(unauthenticated.res.bodyJson.error, "Forbidden");
+  } finally {
+    if (prevSecret === undefined) delete process.env.TELEGRAM_WEBHOOK_SECRET;
+    else process.env.TELEGRAM_WEBHOOK_SECRET = prevSecret;
+    if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevNodeEnv;
+    if (prevVercelEnv === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = prevVercelEnv;
+    if (prevMode === undefined) delete process.env.TELEGRAM_MODE;
+    else process.env.TELEGRAM_MODE = prevMode;
+  }
+});
+
+test("Telegram Webhook Gateway: rejects missing secret header and accepts valid secret in production webhook mode", async () => {
+  const prevSecret = process.env.TELEGRAM_WEBHOOK_SECRET;
+  const prevNodeEnv = process.env.NODE_ENV;
+  const prevMode = process.env.TELEGRAM_MODE;
+  try {
+    process.env.TELEGRAM_WEBHOOK_SECRET = "prod_webhook_secret_xyz";
+    process.env.NODE_ENV = "production";
+    process.env.TELEGRAM_MODE = "webhook";
+
+    const missingHeader = createMockReqRes({
+      method: "POST",
+      url: "/telegram/webhook",
+      body: { update_id: 888011 },
+    });
+    const handledMissing = await handleApiRequest(missingHeader.req, missingHeader.res);
+    assert.equal(handledMissing, true);
+    assert.equal(missingHeader.res.statusCode, 403);
+    assert.equal(missingHeader.res.bodyJson.error, "Forbidden");
+
+    const validHeader = createMockReqRes({
+      method: "POST",
+      url: "/telegram/webhook",
+      headers: { "x-telegram-bot-api-secret-token": "prod_webhook_secret_xyz" },
+      body: {
+        update_id: 888012,
+        message: {
+          message_id: 3,
+          from: { id: 998877, first_name: "ProdUser" },
+          chat: { id: 998877, type: "private" },
+          date: Math.floor(Date.now() / 1000),
+          text: "/help",
+        },
+      },
+    });
+    const handledValid = await handleApiRequest(validHeader.req, validHeader.res);
+    assert.equal(handledValid, true);
+    assert.equal(validHeader.res.statusCode, 200);
+    assert.equal(validHeader.res.bodyJson.ok, true);
+  } finally {
+    if (prevSecret === undefined) delete process.env.TELEGRAM_WEBHOOK_SECRET;
+    else process.env.TELEGRAM_WEBHOOK_SECRET = prevSecret;
+    if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevNodeEnv;
+    if (prevMode === undefined) delete process.env.TELEGRAM_MODE;
+    else process.env.TELEGRAM_MODE = prevMode;
+  }
+});
