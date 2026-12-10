@@ -620,3 +620,62 @@ test("Telegram Bot Invite Gating: Uninvited user callback query is rejected", as
 });
 
 
+
+// --- Issue #106: Per-chat token-bucket rate limiting & spam protection ---
+import { ChatRateLimiter } from "../telegram/bot.js";
+
+test("Issue #106: ChatRateLimiter enforces burst limit, cooldown retryAfterSec, and token refill", () => {
+  const limiter = new ChatRateLimiter({ maxCommandsPerWindow: 3, windowMs: 60_000 });
+  const t0 = 1_700_000_000_000;
+
+  assert.equal(limiter.consume(5001, t0).allowed, true);
+  assert.equal(limiter.consume(5001, t0 + 100).allowed, true);
+  assert.equal(limiter.consume(5001, t0 + 200).allowed, true);
+
+  const blocked = limiter.consume(5001, t0 + 300);
+  assert.equal(blocked.allowed, false);
+  assert.equal(blocked.remainingTokens, 0);
+  assert.ok(blocked.retryAfterSec >= 1);
+
+  // Different chat_id is completely isolated
+  assert.equal(limiter.consume(5002, t0 + 300).allowed, true);
+
+  // After 20s (1/3 of 60s window for 3 tokens), 1 token has refilled
+  const refilled = limiter.consume(5001, t0 + 20_500);
+  assert.equal(refilled.allowed, true);
+});
+
+test("Issue #106: VeraTelegramBot enforces per-chat rate limit with friendly cooldown reply", async () => {
+  const bot = new VeraTelegramBot("", "http://localhost:5173");
+  bot.configureRateLimit({ maxCommandsPerWindow: 2, windowMs: 60_000 });
+
+  const makeUpdate = (updateId: number, chatId: number, userId: number, text: string) => ({
+    update_id: updateId,
+    message: {
+      message_id: updateId,
+      from: { id: userId, first_name: "Tester" },
+      chat: { id: chatId, type: "group" },
+      date: Math.floor(Date.now() / 1000),
+      text,
+    },
+  });
+
+  // First 2 commands in group chat 8801 succeed (even from different users in same chat)
+  const r1 = await bot.handleUpdate(makeUpdate(1, 8801, 101, "/help"));
+  const r2 = await bot.handleUpdate(makeUpdate(2, 8801, 102, "/help"));
+  assert.equal(r1.handled, true);
+  assert.equal(r2.handled, true);
+  assert.ok(!r1.reply?.includes("Rate limit exceeded"));
+  assert.ok(!r2.reply?.includes("Rate limit exceeded"));
+
+  // 3rd command in same group chat 8801 is rate-limited with cooldown seconds
+  const r3 = await bot.handleUpdate(makeUpdate(3, 8801, 103, "/help"));
+  assert.equal(r3.handled, true);
+  assert.ok(r3.reply?.includes("Rate limit exceeded"));
+  assert.match(r3.reply || "", /Please wait \d+s/);
+
+  // Separate chat 8802 is unaffected
+  const rOther = await bot.handleUpdate(makeUpdate(4, 8802, 103, "/help"));
+  assert.equal(rOther.handled, true);
+  assert.ok(!rOther.reply?.includes("Rate limit exceeded"));
+});
