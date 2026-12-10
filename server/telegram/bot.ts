@@ -64,6 +64,48 @@ export interface SentMessageRecord {
   timestamp: string;
 }
 
+export const TELEGRAM_MAX_MESSAGE_LENGTH = 4096;
+export const TELEGRAM_SAFE_MESSAGE_LENGTH = 4000;
+
+/**
+ * Sanitizes control characters and truncates verbose Stellar XDR or error
+ * payloads so outgoing Telegram messages stay safely under Telegram's
+ * 4096-character limit, appending a link to the web report when truncated.
+ */
+export function truncateTelegramMessage(
+  text: string,
+  options?: { maxLength?: number; reportUrl?: string }
+): string {
+  // Strip NUL and non-printable control characters while preserving tabs and newlines
+  let sanitized = "";
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code === 9 || code === 10 || code === 13 || (code >= 32 && code !== 127)) {
+      sanitized += text[i];
+    }
+  }
+  const limit = Math.min(
+    Math.max(options?.maxLength ?? TELEGRAM_SAFE_MESSAGE_LENGTH, 100),
+    TELEGRAM_MAX_MESSAGE_LENGTH
+  );
+
+  if (sanitized.length <= limit) {
+    return sanitized;
+  }
+
+  const suffix = options?.reportUrl
+    ? `\n\n… [truncated]\nFull report: ${options.reportUrl}`
+    : "\n\n… [truncated]";
+
+  const budget = Math.max(0, limit - suffix.length);
+  let cut = sanitized.slice(0, budget);
+  const lastNewline = cut.lastIndexOf("\n");
+  if (lastNewline > Math.floor(budget * 0.7)) {
+    cut = cut.slice(0, lastNewline);
+  }
+  return `${cut.trimEnd()}${suffix}`.slice(0, TELEGRAM_MAX_MESSAGE_LENGTH);
+}
+
 export class VeraTelegramBot {
   private botToken: string;
   private apiBaseUrl: string;
@@ -845,7 +887,10 @@ export class VeraTelegramBot {
       if (state === "PASSED") state = "VERIFIED";
 
       const displayId = record.displayId || record.id;
-      const reply = `Verification:\n${displayId}\n\nStatus:\n${state}`;
+      const rawReply = `Verification:\n${displayId}\n\nStatus:\n${state}`;
+      const reply = truncateTelegramMessage(rawReply, {
+        reportUrl: this.getPublicWebUrl(`/verifications/${encodeURIComponent(displayId)}`),
+      });
 
       const keyboard: InlineKeyboardMarkup = {
         inline_keyboard: [
@@ -905,7 +950,8 @@ export class VeraTelegramBot {
       const asset = (evVal.asset as string) || "USDC";
       const amount = typeof evVal.amount === "number" ? evVal.amount.toFixed(2) : "0.50";
 
-      const reply =
+      const displayId = record.displayId || record.id;
+      const rawReply =
         `Evidence\n\n` +
         `Network:\nStellar Testnet\n\n` +
         `Transaction:\n${txHash}\n\n` +
@@ -914,6 +960,9 @@ export class VeraTelegramBot {
         `Destination:\n${destAcct}\n\n` +
         `Asset:\n${asset}\n\n` +
         `Amount:\n${amount}`;
+      const reply = truncateTelegramMessage(rawReply, {
+        reportUrl: this.getPublicWebUrl(`/verifications/${encodeURIComponent(displayId)}`),
+      });
 
       const explorerUrl = `https://stellar.expert/explorer/testnet/tx/${txHash}`;
       const keyboard: InlineKeyboardMarkup = {
@@ -1135,7 +1184,10 @@ export class VeraTelegramBot {
 
       const explanation = await aiService.explainVerdict(record, question);
       const displayId = record.displayId || record.id;
-      const reply = `🤖 VeraOS AI Analysis\n\n${explanation}`;
+      const rawReply = `🤖 VeraOS AI Analysis\n\n${explanation}`;
+      const reply = truncateTelegramMessage(rawReply, {
+        reportUrl: this.getPublicWebUrl(`/verifications/${encodeURIComponent(displayId)}`),
+      });
 
       const keyboard: InlineKeyboardMarkup = {
         inline_keyboard: [
@@ -1224,15 +1276,18 @@ export class VeraTelegramBot {
 
   // --- Telegram API Send Message ---
   async sendMessage(chatId: number, text: string, replyMarkup?: InlineKeyboardMarkup): Promise<boolean> {
+    const safeText = truncateTelegramMessage(text, {
+      reportUrl: this.getPublicWebUrl(),
+    });
     const record: SentMessageRecord = {
       chatId,
-      text,
+      text: safeText,
       replyMarkup,
       timestamp: new Date().toISOString(),
     };
     this.sentMessages.push(record);
 
-    const firstLine = text.split("\n")[0] || "message";
+    const firstLine = safeText.split("\n")[0] || "message";
     console.log(`[Telegram Bot] Outgoing message to chat ${chatId}: ${firstLine}`);
 
     if (!this.botToken) {
@@ -1243,7 +1298,7 @@ export class VeraTelegramBot {
     try {
       const payload: Record<string, unknown> = {
         chat_id: chatId,
-        text,
+        text: safeText,
         disable_web_page_preview: true,
       };
 
