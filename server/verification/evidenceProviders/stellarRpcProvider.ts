@@ -1,3 +1,4 @@
+import { CircuitBreaker } from "../../utils/circuitBreaker.js";
 import { TransactionBuilder, Networks, type Operation } from "@stellar/stellar-sdk";
 import type { Requirement, WorkerClaim, Evidence } from "../../types/domain.js";
 import type { EvidenceProvider, EvidenceResult, VerificationContext } from "./provider.js";
@@ -80,6 +81,11 @@ export class StellarRpcProvider implements IStellarEvidenceProvider {
 
   private mockRegistry = new Map<string, Partial<StellarPaymentVerification>>();
   private mockTradeRegistry = new Map<string, Partial<StellarTradeVerification>>();
+  readonly rpcCircuitBreaker = new CircuitBreaker({
+    name: "stellar-rpc",
+    failureThreshold: 5,
+    resetTimeoutMs: 30_000,
+  });
 
   constructor(
     rpcUrl = process.env.STELLAR_RPC_URL || "https://soroban-testnet.stellar.org",
@@ -196,7 +202,8 @@ export class StellarRpcProvider implements IStellarEvidenceProvider {
       };
     }
 
-    // 2. Query live Stellar RPC (soroban-testnet getTransaction)
+    // 2. Query live Stellar RPC (soroban-testnet getTransaction) guarded by circuit breaker
+    if (!this.rpcCircuitBreaker.isOpen()) {
     try {
       const controller = new AbortController();
       const timeoutMs = parseInt(process.env.STELLAR_TIMEOUT_MS || "15000", 10);
@@ -216,6 +223,7 @@ export class StellarRpcProvider implements IStellarEvidenceProvider {
       clearTimeout(timeoutId);
 
       if (rpcResponse.ok) {
+        this.rpcCircuitBreaker.recordSuccess();
         const json = (await rpcResponse.json()) as {
           result?: {
             status: string;
@@ -284,9 +292,13 @@ export class StellarRpcProvider implements IStellarEvidenceProvider {
             rawOperation,
           };
         }
+      } else {
+        this.rpcCircuitBreaker.recordFailure();
       }
     } catch {
+      this.rpcCircuitBreaker.recordFailure();
       // Fall through to Horizon fallback
+    }
     }
 
     // 3. Horizon Fallback (if RPC transaction has aged out of the RPC retention window)

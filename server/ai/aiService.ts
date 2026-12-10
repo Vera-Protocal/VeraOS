@@ -1,3 +1,4 @@
+import { CircuitBreaker } from "../utils/circuitBreaker.js";
 import type { VerificationRecord } from "../types/domain.js";
 
 export interface ParsedVerificationPrompt {
@@ -12,12 +13,20 @@ export class AiService {
   private openaiApiKey?: string;
   private geminiModel: string;
   private openaiModel: string;
+  readonly circuitBreaker: CircuitBreaker;
 
-  constructor() {
+  constructor(circuitBreaker?: CircuitBreaker) {
     this.geminiApiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
     this.openaiApiKey = process.env.OPENAI_API_KEY;
     this.geminiModel = process.env.GEMINI_MODEL || "gemini-2.5-flash";
     this.openaiModel = process.env.OPENAI_MODEL || "gpt-4o-mini";
+    this.circuitBreaker =
+      circuitBreaker ??
+      new CircuitBreaker({
+        name: "ai-service",
+        failureThreshold: 5,
+        resetTimeoutMs: 30_000,
+      });
   }
 
   isConfigured(): boolean {
@@ -175,13 +184,21 @@ export class AiService {
    * Internal dispatcher for LLM API calls (Gemini or OpenAI).
    */
   private async callLlm(prompt: string): Promise<string | null> {
-    if (this.geminiApiKey) {
-      return this.callGemini(prompt);
+    if (!this.geminiApiKey && !this.openaiApiKey) {
+      return null;
     }
-    if (this.openaiApiKey) {
-      return this.callOpenAi(prompt);
-    }
-    return null;
+    return this.circuitBreaker.execute<string | null>(
+      async () => {
+        const result = this.geminiApiKey
+          ? await this.callGemini(prompt)
+          : await this.callOpenAi(prompt);
+        if (result === null) {
+          throw new Error("Upstream LLM call failed");
+        }
+        return result;
+      },
+      () => null
+    );
   }
 
   private async callGemini(prompt: string): Promise<string | null> {
