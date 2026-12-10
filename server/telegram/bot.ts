@@ -441,6 +441,84 @@ export class VeraTelegramBot {
     this.sessions.set(chatId, { ...current, ...session, updatedAt: Date.now() });
   }
 
+    private groupAdminCache = new Map<number, { adminIds: Set<number>; expiresAt: number }>();
+  private adminCacheTtlMs = 60_000;
+
+  isGroupAdminOnlyEnabled(): boolean {
+    return (process.env.TELEGRAM_GROUP_ADMIN_ONLY || "").trim().toLowerCase() === "true";
+  }
+
+  private isGroupChat(chatType?: string): boolean {
+    return chatType === "group" || chatType === "supergroup";
+  }
+
+  clearAdminCache(chatId?: number): void {
+    if (chatId !== undefined) {
+      this.groupAdminCache.delete(chatId);
+    } else {
+      this.groupAdminCache.clear();
+    }
+  }
+
+  async isChatAdministrator(chatId: number, userId: number): Promise<boolean> {
+    const cached = this.groupAdminCache.get(chatId);
+    const now = Date.now();
+    if (cached && cached.expiresAt > now) {
+      return cached.adminIds.has(userId);
+    }
+
+    if (!this.botToken) {
+      return false;
+    }
+
+    try {
+      const res = await fetch(
+        `https://api.telegram.org/bot${this.botToken}/getChatAdministrators?chat_id=${encodeURIComponent(String(chatId))}`
+      );
+      if (!res.ok) {
+        return false;
+      }
+      const data = (await res.json()) as {
+        ok?: boolean;
+        result?: Array<{ user?: { id?: number } }>;
+      };
+      if (!data.ok || !Array.isArray(data.result)) {
+        return false;
+      }
+      const adminIds = new Set<number>();
+      for (const member of data.result) {
+        if (typeof member.user?.id === "number") {
+          adminIds.add(member.user.id);
+        }
+      }
+      this.groupAdminCache.set(chatId, {
+        adminIds,
+        expiresAt: now + this.adminCacheTtlMs,
+      });
+      return adminIds.has(userId);
+    } catch {
+      return false;
+    }
+  }
+
+  private async enforceGroupAdminGuard(
+    chatId: number,
+    chatType: string | undefined,
+    userId: number,
+    commandLabel: string
+  ): Promise<{ handled: boolean; reply: string } | null> {
+    if (!this.isGroupAdminOnlyEnabled() || !this.isGroupChat(chatType)) {
+      return null;
+    }
+    const isAdmin = await this.isChatAdministrator(chatId, userId);
+    if (!isAdmin) {
+      const reply = `⛔ Admin-only command: Only group chat administrators can run ${commandLabel} when TELEGRAM_GROUP_ADMIN_ONLY is enabled.`;
+      await this.sendMessage(chatId, reply);
+      return { handled: true, reply };
+    }
+    return null;
+  }
+
   private clearSession(chatId: number) {
     this.sessions.set(chatId, { state: "IDLE", updatedAt: Date.now() });
   }
@@ -589,10 +667,16 @@ export class VeraTelegramBot {
         return this.handleStatusCommand(chatId, userId, arg);
       case "/evidence":
         return this.handleEvidenceCommand(chatId, userId, arg);
-      case "/correct":
+      case "/correct": {
+        const denied = await this.enforceGroupAdminGuard(chatId, message.chat.type, userId, "/correct");
+        if (denied) return denied;
         return this.handleCorrectCommand(chatId, userId, arg);
-      case "/resubmit":
+      }
+      case "/resubmit": {
+        const denied = await this.enforceGroupAdminGuard(chatId, message.chat.type, userId, "/resubmit");
+        if (denied) return denied;
         return this.handleResubmitCommand(chatId, userId, arg);
+      }
       case "/explain":
       case "/ask":
         return this.handleExplainCommand(chatId, userId, arg);
@@ -1207,11 +1291,15 @@ export class VeraTelegramBot {
     }
 
     if (data.startsWith("request_correction:")) {
+      const denied = await this.enforceGroupAdminGuard(chatId, query.message?.chat.type, userId, "/correct");
+      if (denied) return denied;
       const id = data.split(":")[1];
       return this.handleCorrectCommand(chatId, userId, id);
     }
 
     if (data.startsWith("resubmit:")) {
+      const denied = await this.enforceGroupAdminGuard(chatId, query.message?.chat.type, userId, "/resubmit");
+      if (denied) return denied;
       const id = data.split(":")[1];
       this.setSession(chatId, { state: "AWAITING_RESUBMIT_INPUT", verificationId: id });
       const reply = `Provide the corrected output or transaction hash for verification ${id}.`;

@@ -620,3 +620,111 @@ test("Telegram Bot Invite Gating: Uninvited user callback query is rejected", as
 });
 
 
+
+test("Telegram Bot Group Admin-Only Mode: blocks non-admins and allows cached admins on /correct and /resubmit", async () => {
+  const prevFlag = process.env.TELEGRAM_GROUP_ADMIN_ONLY;
+  const prevFetch = globalThis.fetch;
+  let adminApiCalls = 0;
+
+  try {
+    process.env.TELEGRAM_GROUP_ADMIN_ONLY = "true";
+
+    for (const uid of [61001, 61002]) {
+      await defaultVeraDb.upsertInvitedUser({
+        id: `usr_grp_${uid}`,
+        telegram_id: String(uid),
+        first_name: `Member_${uid}`,
+        status: "ACTIVE",
+        invite_code: "VERA-OFFICIAL",
+        created_at: new Date().toISOString(),
+      });
+    }
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const urlStr = String(input);
+      if (urlStr.includes("/getChatAdministrators")) {
+        adminApiCalls += 1;
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            result: [{ user: { id: 61001 }, status: "administrator" }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (urlStr.includes("/sendMessage")) {
+        return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return prevFetch(input, init);
+    }) as typeof fetch;
+
+    const groupBot = new VeraTelegramBot("test-bot-token", `http://localhost:${testPort}`);
+    const groupChatId = -10099887766;
+
+    // 1. Non-admin (61002) is blocked from /correct in supergroup
+    const nonAdminCorrect = await groupBot.handleUpdate({
+      update_id: 9101,
+      message: {
+        message_id: 9101,
+        from: { id: 61002, first_name: "RegularMember" },
+        chat: { id: groupChatId, type: "supergroup" },
+        date: Math.floor(Date.now() / 1000),
+        text: "/correct V-1001",
+      },
+    });
+    assert.equal(nonAdminCorrect.handled, true);
+    assert.ok(nonAdminCorrect.reply?.includes("Admin-only command"));
+    assert.equal(adminApiCalls, 1);
+
+    // 2. Non-admin (61002) is also blocked from /resubmit using cached admin list (still 1 API call)
+    const nonAdminResubmit = await groupBot.handleUpdate({
+      update_id: 9102,
+      message: {
+        message_id: 9102,
+        from: { id: 61002, first_name: "RegularMember" },
+        chat: { id: groupChatId, type: "supergroup" },
+        date: Math.floor(Date.now() / 1000),
+        text: "/resubmit V-1001",
+      },
+    });
+    assert.equal(nonAdminResubmit.handled, true);
+    assert.ok(nonAdminResubmit.reply?.includes("Admin-only command"));
+    assert.equal(adminApiCalls, 1);
+
+    // 3. Admin (61001) passes the group guard on /correct (reaches command usage/handler, not admin-denied)
+    const adminCorrect = await groupBot.handleUpdate({
+      update_id: 9103,
+      message: {
+        message_id: 9103,
+        from: { id: 61001, first_name: "GroupAdmin" },
+        chat: { id: groupChatId, type: "supergroup" },
+        date: Math.floor(Date.now() / 1000),
+        text: "/correct",
+      },
+    });
+    assert.equal(adminCorrect.handled, true);
+    assert.ok(!adminCorrect.reply?.includes("Admin-only command"));
+    assert.equal(adminApiCalls, 1);
+
+    // 4. Private chat is unaffected for non-admin user (61002)
+    const privateCorrect = await groupBot.handleUpdate({
+      update_id: 9104,
+      message: {
+        message_id: 9104,
+        from: { id: 61002, first_name: "RegularMember" },
+        chat: { id: 61002, type: "private" },
+        date: Math.floor(Date.now() / 1000),
+        text: "/correct",
+      },
+    });
+    assert.equal(privateCorrect.handled, true);
+    assert.ok(!privateCorrect.reply?.includes("Admin-only command"));
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevFlag === undefined) delete process.env.TELEGRAM_GROUP_ADMIN_ONLY;
+    else process.env.TELEGRAM_GROUP_ADMIN_ONLY = prevFlag;
+  }
+});
