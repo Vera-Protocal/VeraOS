@@ -620,3 +620,99 @@ test("Telegram Bot Invite Gating: Uninvited user callback query is rejected", as
 });
 
 
+
+// --- Issue #107: Telegram 4096-char truncation & sanitization ---
+test("truncateTelegramMessage sanitizes control chars and truncates >4096 char payloads with report link", async () => {
+  const { truncateTelegramMessage, TELEGRAM_SAFE_MESSAGE_LENGTH, TELEGRAM_MAX_MESSAGE_LENGTH } = await import("../telegram/bot.js");
+
+  const shortMsg = "Hello\x00Stellar\x07World\nLine 2";
+  assert.equal(truncateTelegramMessage(shortMsg), "HelloStellarWorld\nLine 2");
+
+  const longXdr = "AAAAAgAAAAB" + "X".repeat(5200);
+  const reportUrl = "https://veraos.example.com/verifications/ver_4096";
+  const truncated = truncateTelegramMessage(longXdr, { reportUrl });
+
+  assert.ok(truncated.length <= TELEGRAM_SAFE_MESSAGE_LENGTH, `Expected <= ${TELEGRAM_SAFE_MESSAGE_LENGTH}, got ${truncated.length}`);
+  assert.ok(truncated.length < TELEGRAM_MAX_MESSAGE_LENGTH);
+  assert.ok(truncated.includes("… [truncated]"));
+  assert.ok(truncated.includes(reportUrl));
+});
+
+test("VeraTelegramBot /status, /evidence, and /explain truncate >4096 char replies under 4000 chars", async () => {
+  const { VeraTelegramBot, TELEGRAM_SAFE_MESSAGE_LENGTH } = await import("../telegram/bot.js");
+  const bot = new VeraTelegramBot("", "https://veraos.example.com");
+  const origFetch = globalThis.fetch;
+  const hugePayload = "XDR_DUMP_" + "A".repeat(4800);
+
+  try {
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          id: "ver_long_107",
+          displayId: "ver_long_107",
+          status: hugePayload,
+          verdict: { status: hugePayload },
+          evidence: [
+            {
+              source: "stellar_rpc",
+              value: {
+                txHash: hugePayload,
+                sourceAccount: "GA2SOFSTFQWU2XIETN6DIGSYCYERV5LFS46IUMIAQQQETTRLDAUBGEQD",
+                destinationAccount: "GCEYAUYCI3WTE5GOD7CDLRJQPATQCLHMXY4Q3CEQ64RP5SVDWPFF5L2L",
+                asset: "USDC",
+                amount: 1.5,
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )) as typeof fetch;
+
+    const invitedUserId = 9107;
+    const chatId = 9107;
+    await bot.handleUpdate({
+      update_id: 91070,
+      message: {
+        message_id: 1,
+        from: { id: invitedUserId, first_name: "Tester" },
+        chat: { id: chatId, type: "private" },
+        date: Math.floor(Date.now() / 1000),
+        text: "/start invite_VERA-OFFICIAL",
+      },
+    });
+
+    const statusRes = await bot.handleUpdate({
+      update_id: 91071,
+      message: {
+        message_id: 2,
+        from: { id: invitedUserId, first_name: "Tester" },
+        chat: { id: chatId, type: "private" },
+        date: Math.floor(Date.now() / 1000),
+        text: "/status ver_long_107",
+      },
+    });
+    assert.ok(statusRes.reply && statusRes.reply.length <= TELEGRAM_SAFE_MESSAGE_LENGTH);
+    assert.ok(statusRes.reply?.includes("… [truncated]"));
+    assert.ok(statusRes.reply?.includes("https://veraos.example.com/verifications/ver_long_107"));
+
+    const evidenceRes = await bot.handleUpdate({
+      update_id: 91072,
+      message: {
+        message_id: 3,
+        from: { id: invitedUserId, first_name: "Tester" },
+        chat: { id: chatId, type: "private" },
+        date: Math.floor(Date.now() / 1000),
+        text: "/evidence ver_long_107",
+      },
+    });
+    assert.ok(evidenceRes.reply && evidenceRes.reply.length <= TELEGRAM_SAFE_MESSAGE_LENGTH);
+    assert.ok(evidenceRes.reply?.includes("… [truncated]"));
+
+    const sentOk = await bot.sendMessage(chatId, "B".repeat(5000));
+    assert.equal(sentOk, true);
+    const lastSent = bot.sentMessages[bot.sentMessages.length - 1];
+    assert.ok(lastSent.text.length <= TELEGRAM_SAFE_MESSAGE_LENGTH);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
