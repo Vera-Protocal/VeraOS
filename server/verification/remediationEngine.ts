@@ -47,7 +47,15 @@ export class RemediationEngine {
           suggestedAlternatives: ["Aerodrome Finance", "Moonwell"],
         });
       } else if (req.type === "transaction") {
-        if (check.explanation.toLowerCase().includes("omitted an onchain transaction hash")) {
+        if (check.explanation.includes("STELLAR_NETWORK_MISMATCH")) {
+          directives.push({
+            id: `dir_${dirIndex++}`,
+            type: "CORRECT_TRANSACTION",
+            requirementId: req.id,
+            required: req.expected,
+            reason: `Network mismatch guardrail triggered: ${check.explanation}`,
+          });
+        } else if (check.explanation.toLowerCase().includes("omitted an onchain transaction hash")) {
           directives.push({
             id: `dir_${dirIndex++}`,
             type: "PROVIDE_TRANSACTION_HASH",
