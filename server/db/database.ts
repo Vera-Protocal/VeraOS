@@ -1,3 +1,4 @@
+import { redactSecrets } from "../security/redact.js";
 /**
  * VeraOS Enterprise Database Layer
  * Supports Cloudflare D1 (SQLite) with automatic migration and resilient storage fallback.
@@ -650,6 +651,12 @@ export class VeraDatabase {
   // --- 3. Verifications ---
 
   async saveVerification(record: StoredVerification): Promise<void> {
+    record = {
+      ...record,
+      worker_output: redactSecrets(record.worker_output),
+      verdict_json: record.verdict_json ? redactSecrets(record.verdict_json) : record.verdict_json,
+      evidence_json: record.evidence_json ? redactSecrets(record.evidence_json) : record.evidence_json,
+    };
     if (this.d1) {
       try {
         const query = `
