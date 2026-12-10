@@ -13,6 +13,7 @@ import {
 } from "../types/schemas.js";
 import { defaultVeraDb } from "../db/database.js";
 import { AuthService } from "../auth/authService.js";
+import { dispatchWebhookWithRetry, validateWebhookUrlSync } from "./webhookDispatcher.js";
 
 try {
   process.loadEnvFile?.();
@@ -633,6 +634,18 @@ export async function handleApiRequest(
 
       const normalizedRequest = normalizeVerificationRequest(parseResult.data);
 
+      // Enforce SSRF validation on outbound webhookUrl before execution
+      if (normalizedRequest.options?.webhookUrl) {
+        const ssrfCheck = validateWebhookUrlSync(normalizedRequest.options.webhookUrl);
+        if (!ssrfCheck.valid) {
+          sendJson(res, 400, {
+            error: "WEBHOOK_SSRF_BLOCKED",
+            message: ssrfCheck.reason || "Webhook URL is blocked by SSRF security policy",
+          });
+          return true;
+        }
+      }
+
       // Execute real deterministic verification pipeline
       const record: VerificationRecord = await verificationPipeline.run(normalizedRequest);
 
@@ -658,22 +671,19 @@ export async function handleApiRequest(
         record, // complete record for frontend consumption
       };
 
-      // Dispatch asynchronous webhook callback if requested by caller
+      // Dispatch asynchronous webhook callback with SSRF check and 3-attempt exponential backoff
       if (normalizedRequest.options?.webhookUrl) {
         const webhookUrl = normalizedRequest.options.webhookUrl;
         Promise.resolve().then(async () => {
-          try {
-            await fetch(webhookUrl, {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                "User-Agent": "VeraOS-Webhook-Dispatcher/0.2.0",
-              },
-              body: JSON.stringify(responsePayload),
-              signal: AbortSignal.timeout(5000),
-            });
-          } catch (webhookErr) {
-            console.error(`[Webhook] Failed to dispatch verification callback to ${webhookUrl}:`, webhookErr);
+          const result = await dispatchWebhookWithRetry(webhookUrl, responsePayload, {
+            maxAttempts: 3,
+            baseDelayMs: 250,
+            timeoutMs: 5000,
+          });
+          if (!result.ok) {
+            console.error(
+              `[Webhook] Failed to dispatch verification callback to ${webhookUrl} after ${result.attempts} attempt(s): ${result.error}`
+            );
           }
         });
       }
