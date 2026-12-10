@@ -13,6 +13,7 @@ import {
 } from "../types/schemas.js";
 import { defaultVeraDb } from "../db/database.js";
 import { AuthService } from "../auth/authService.js";
+import { applyRateLimit } from "./rateLimit.js";
 
 try {
   process.loadEnvFile?.();
@@ -99,7 +100,7 @@ function sendJson(res: ServerResponse, statusCode: number, data: unknown): void 
     "Content-Type": "application/json",
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-API-Key",
   });
   res.end(jsonStr);
 }
@@ -140,10 +141,18 @@ export async function handleApiRequest(
     res.writeHead(204, {
       "Access-Control-Allow-Origin": "*",
       "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type, Authorization",
+      "Access-Control-Allow-Headers": "Content-Type, Authorization, X-API-Key",
     });
     res.end();
     return true;
+  }
+
+  // Enforce sliding-window rate limiting on public API endpoints (excluding /health)
+  if (!isHealth) {
+    const rateDecision = applyRateLimit(req, res, pathname);
+    if (!rateDecision.allowed) {
+      return true;
+    }
   }
 
   try {
