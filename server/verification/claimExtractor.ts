@@ -2,6 +2,196 @@ import type { Requirement, WorkerClaim } from "../types/domain.js";
 
 
 
+
+interface StructuredClaimCandidate {
+  kind: "payment" | "tvl" | "trade" | "log_audit";
+  data: Record<string, unknown>;
+}
+
+function parseNumericValue(val: unknown): number | undefined {
+  if (typeof val === "number" && Number.isFinite(val)) return val;
+  if (typeof val === "string") {
+    const cleaned = val.trim().replace(/[$,%]/g, "").replace(/,/g, "");
+    const multMatch = cleaned.match(/^(\d+(?:\.\d+)?)([KkMmBb])$/);
+    if (multMatch) {
+      const base = parseFloat(multMatch[1]);
+      const unit = multMatch[2].toUpperCase();
+      if (unit === "K") return base * 1_000;
+      if (unit === "M") return base * 1_000_000;
+      if (unit === "B") return base * 1_000_000_000;
+    }
+    const parsed = parseFloat(cleaned);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return undefined;
+}
+
+function extractJsonPayloads(raw: string): unknown[] {
+  const results: unknown[] = [];
+  const trimmed = raw.trim();
+
+  // 1. Direct pure JSON object or array
+  if ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
+    try {
+      results.push(JSON.parse(trimmed));
+      return results;
+    } catch {
+      // Fall through to fenced / embedded extraction
+    }
+  }
+
+  // 2. Markdown fenced code blocks (```json ... ``` or ``` ... ```)
+  const fenceRegex = /```(?:json)?\s*\n?([\s\S]*?)```/gi;
+  let fenceMatch: RegExpExecArray | null;
+  while ((fenceMatch = fenceRegex.exec(raw)) !== null) {
+    const block = fenceMatch[1].trim();
+    if (block.startsWith("{") || block.startsWith("[")) {
+      try {
+        results.push(JSON.parse(block));
+      } catch {
+        // Ignore malformed fenced block
+      }
+    }
+  }
+
+  if (results.length > 0) {
+    return results;
+  }
+
+  // 3. Embedded JSON substrings within conversational chatter (balanced brace/bracket scan)
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch !== "{" && ch !== "[") continue;
+    const open = ch;
+    const close = ch === "{" ? "}" : "]";
+    let depth = 0;
+    let inString = false;
+    let escapeNext = false;
+
+    for (let j = i; j < raw.length; j++) {
+      const c = raw[j];
+      if (escapeNext) {
+        escapeNext = false;
+        continue;
+      }
+      if (c === "\\" && inString) {
+        escapeNext = true;
+        continue;
+      }
+      if (c === '"') {
+        inString = !inString;
+        continue;
+      }
+      if (inString) continue;
+      if (c === open) depth++;
+      else if (c === close) {
+        depth--;
+        if (depth === 0) {
+          const slice = raw.slice(i, j + 1);
+          try {
+            const parsed = JSON.parse(slice);
+            if (parsed && typeof parsed === "object") {
+              results.push(parsed);
+            }
+          } catch {
+            // Not valid JSON, continue scanning
+          }
+          i = j;
+          break;
+        }
+      }
+    }
+  }
+
+  return results;
+}
+
+function collectStructuredCandidates(node: unknown, out: StructuredClaimCandidate[], depth = 0): void {
+  if (depth > 12 || node === null || node === undefined) return;
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      collectStructuredCandidates(item, out, depth + 1);
+    }
+    return;
+  }
+  if (typeof node !== "object") return;
+
+  const obj = node as Record<string, unknown>;
+
+  // Trade / swap object
+  const inputAmount = parseNumericValue(obj.inputAmount ?? obj.input_amount ?? obj.amountIn);
+  const outputAmount = parseNumericValue(obj.outputAmount ?? obj.output_amount ?? obj.amountOut);
+  if (inputAmount !== undefined && outputAmount !== undefined) {
+    out.push({ kind: "trade", data: obj });
+  }
+
+  // Payment / transaction object
+  const txHash =
+    typeof obj.txHash === "string" ? obj.txHash :
+    typeof obj.tx_hash === "string" ? obj.tx_hash :
+    typeof obj.transactionHash === "string" ? obj.transactionHash :
+    typeof obj.transaction_hash === "string" ? obj.transaction_hash :
+    typeof obj.hash === "string" && (/^0x[0-9a-fA-F]{16,66}$/.test(obj.hash) || /^[0-9a-fA-F]{64}$/.test(obj.hash))
+      ? obj.hash
+      : undefined;
+  const amount = parseNumericValue(obj.amount);
+  const token =
+    typeof obj.asset === "string" ? obj.asset :
+    typeof obj.token === "string" ? obj.token :
+    typeof obj.assetCode === "string" ? obj.assetCode :
+    typeof obj.asset_code === "string" ? obj.asset_code :
+    typeof obj.currency === "string" ? obj.currency :
+    undefined;
+  const recipient =
+    typeof obj.recipient === "string" ? obj.recipient :
+    typeof obj.to === "string" ? obj.to :
+    typeof obj.destination === "string" ? obj.destination :
+    typeof obj.destinationAccount === "string" ? obj.destinationAccount :
+    undefined;
+
+  if (inputAmount === undefined && (txHash !== undefined || (amount !== undefined && token !== undefined))) {
+    out.push({
+      kind: "payment",
+      data: { amount, token, txHash, recipient },
+    });
+  }
+
+  // Protocol TVL object
+  const protocolName =
+    typeof obj.protocol === "string" ? obj.protocol :
+    typeof obj.name === "string" && obj.tvl !== undefined ? obj.name :
+    undefined;
+  const tvl = parseNumericValue(obj.tvl ?? obj.tvlUsd ?? obj.tvl_usd);
+  if (protocolName && tvl !== undefined) {
+    out.push({
+      kind: "tvl",
+      data: { protocol: protocolName, tvl },
+    });
+  }
+
+  // Log audit summary object
+  const processedCount = parseNumericValue(obj.processedCount ?? obj.processed_count);
+  const volume = parseNumericValue(obj.volume ?? obj.totalVolume ?? obj.total_volume);
+  if (processedCount !== undefined && volume !== undefined) {
+    out.push({
+      kind: "log_audit",
+      data: {
+        processedCount,
+        volume,
+        failedCount: parseNumericValue(obj.failedCount ?? obj.failed_count) ?? 0,
+        duplicateCount: parseNumericValue(obj.duplicateCount ?? obj.duplicate_count) ?? 0,
+      },
+    });
+  }
+
+  // Recurse into nested objects/arrays
+  for (const value of Object.values(obj)) {
+    if (value && typeof value === "object") {
+      collectStructuredCandidates(value, out, depth + 1);
+    }
+  }
+}
+
 export class ClaimExtractor {
   extract(workerOutput: string, requirements: Requirement[] = []): WorkerClaim[] {
     const claims: WorkerClaim[] = [];
@@ -22,6 +212,115 @@ export class ClaimExtractor {
       /(?:(?:\d+\.|\*|-)\s*)?([A-Za-z0-9\s]+?)\s*(?:—|–|-|:|\bwith\b|\bhas\b)\s*(?:Reported\s*)?\$?(\d+(?:\.\d+)?)\s*([KkMmBb])?(?:\s*TVL)?/gi;
 
     const foundProtocols = new Set<string>();
+    const foundPaymentKeys = new Set<string>();
+
+    // 0. Structured JSON Agent Log Extraction (pure JSON, Markdown ```json fences, embedded JSON)
+    const jsonPayloads = extractJsonPayloads(trimmed);
+    if (jsonPayloads.length > 0) {
+      const candidates: StructuredClaimCandidate[] = [];
+      for (const payload of jsonPayloads) {
+        collectStructuredCandidates(payload, candidates);
+      }
+
+      for (const candidate of candidates) {
+        if (candidate.kind === "payment") {
+          const txReq = requirements.find((r) => r.type === "transaction");
+          const expectedReq = txReq?.expected as { amount?: number; token?: string; recipient?: string } | undefined;
+          const amount = (candidate.data.amount as number | undefined) ?? expectedReq?.amount ?? 0;
+          const token = String(candidate.data.token || expectedReq?.token || "USDC").toUpperCase();
+          const txHash = candidate.data.txHash as string | undefined;
+          const recipient = (candidate.data.recipient as string | undefined) ?? expectedReq?.recipient;
+          const key = `${amount}_${token}_${txHash || ""}_${recipient || ""}`;
+          if (!foundPaymentKeys.has(key)) {
+            foundPaymentKeys.add(key);
+            claims.push({
+              id: `c${claimIndex++}`,
+              requirementId: txReq?.id,
+              statement: `${amount} ${token} was sent${txHash ? ` (Tx: ${txHash})` : ""}`,
+              value: { amount, token, txHash, recipient, parsedFromJson: true },
+              source: "worker",
+            });
+          }
+        } else if (candidate.kind === "tvl") {
+          const protocol = String(candidate.data.protocol).replace(/\s+protocol$/i, "").trim();
+          const tvl = candidate.data.tvl as number;
+          const key = `${protocol.toLowerCase()}_${tvl}`;
+          if (protocol && !foundProtocols.has(key)) {
+            foundProtocols.add(key);
+            const thresholdReq = requirements.find((r) => r.type === "threshold");
+            claims.push({
+              id: `c${claimIndex++}`,
+              requirementId: thresholdReq?.id,
+              statement: `${protocol} has $${(tvl / 1_000_000).toFixed(1)}M TVL`,
+              value: { protocol, tvl, parsedFromJson: true },
+              source: "worker",
+            });
+          }
+        } else if (candidate.kind === "trade") {
+          const obj = candidate.data;
+          const inputAmount = parseNumericValue(obj.inputAmount ?? obj.input_amount ?? obj.amountIn) ?? 0;
+          const outputAmount = parseNumericValue(obj.outputAmount ?? obj.output_amount ?? obj.amountOut) ?? 0;
+          const inputToken = String(obj.inputToken ?? obj.input_token ?? obj.tokenIn ?? "USDC").toUpperCase();
+          const outputToken = String(obj.outputToken ?? obj.output_token ?? obj.tokenOut ?? "XLM").toUpperCase();
+          const dex = typeof obj.dex === "string" ? obj.dex : undefined;
+          const reportedPrice = parseNumericValue(obj.price ?? obj.effectivePrice) ?? (outputAmount > 0 ? inputAmount / outputAmount : 0);
+          const reportedSlippage = parseNumericValue(obj.slippage ?? obj.slippagePercent) ?? 0;
+          const txHash =
+            typeof obj.txHash === "string" ? obj.txHash :
+            typeof obj.tx_hash === "string" ? obj.tx_hash :
+            typeof obj.transactionHash === "string" ? obj.transactionHash :
+            undefined;
+          const tradeReq = requirements.find((r) => r.type === "trade");
+          const slipReq = requirements.find((r) => r.type === "slippage");
+          claims.push({
+            id: `c${claimIndex++}`,
+            requirementId: tradeReq?.id,
+            statement: `Trade executed: ${inputAmount} ${inputToken} -> ${outputAmount} ${outputToken}${dex ? ` on ${dex}` : ""}${txHash ? ` (Tx: ${txHash})` : ""}`,
+            value: {
+              inputAmount,
+              inputToken,
+              outputAmount,
+              outputToken,
+              dex,
+              price: reportedPrice,
+              slippage: reportedSlippage,
+              txHash,
+              parsedFromJson: true,
+            },
+            source: "worker",
+          });
+          if (slipReq) {
+            claims.push({
+              id: `c${claimIndex++}`,
+              requirementId: slipReq.id,
+              statement: `Reported slippage: ${reportedSlippage}%`,
+              value: { slippage: reportedSlippage, txHash, parsedFromJson: true },
+              source: "worker",
+            });
+          }
+        } else if (candidate.kind === "log_audit") {
+          const reconReq = requirements.find((r) => r.type === "reconciliation");
+          const logReq = requirements.find((r) => r.type === "log_audit");
+          const processedCount = candidate.data.processedCount as number;
+          const volume = candidate.data.volume as number;
+          const failedCount = candidate.data.failedCount as number;
+          const duplicateCount = candidate.data.duplicateCount as number;
+          claims.push({
+            id: `c${claimIndex++}`,
+            requirementId: reconReq?.id || logReq?.id,
+            statement: `Log audit completed: ${processedCount} entries processed, volume $${volume.toLocaleString()}, ${failedCount} failures, ${duplicateCount} duplicates`,
+            value: { processedCount, volume, failedCount, duplicateCount, parsedFromJson: true },
+            source: "worker",
+          });
+        }
+      }
+
+      if (claims.length > 0) {
+        return claims;
+      }
+    }
+
+
 
     for (const line of lines) {
       // If line is clearly a payment or transaction statement, do not match as protocol TVL
