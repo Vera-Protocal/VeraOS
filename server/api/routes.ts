@@ -13,6 +13,7 @@ import {
 } from "../types/schemas.js";
 import { defaultVeraDb } from "../db/database.js";
 import { AuthService } from "../auth/authService.js";
+import { aiService } from "../ai/aiService.js";
 
 try {
   process.loadEnvFile?.();
@@ -602,6 +603,7 @@ export async function handleApiRequest(
           rpcUrl: process.env.STELLAR_RPC_URL || "https://soroban-testnet.stellar.org",
           horizonUrl: process.env.STELLAR_HORIZON_URL || "https://horizon-testnet.stellar.org",
         },
+        ai: aiService.getTelemetrySummary(),
       });
       return true;
     }

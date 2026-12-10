@@ -1,10 +1,27 @@
-import type { VerificationRecord } from "../types/domain.js";
+import type { AiTelemetry, VerificationRecord } from "../types/domain.js";
 
 export interface ParsedVerificationPrompt {
   isVerification: boolean;
   task?: string;
   workerOutput?: string;
   confidence?: number;
+  telemetry?: AiTelemetry;
+}
+
+export interface AiTelemetrySummary {
+  provider: "gemini" | "openai" | "deterministic";
+  activeModel: string;
+  totalCalls: number;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  avgAiLatencyMs: number;
+  lastTelemetry: AiTelemetry | null;
+}
+
+interface LlmCallResult {
+  text: string | null;
+  telemetry: AiTelemetry | null;
 }
 
 export class AiService {
@@ -12,12 +29,23 @@ export class AiService {
   private openaiApiKey?: string;
   private geminiModel: string;
   private openaiModel: string;
+  private totalCalls = 0;
+  private promptTokens = 0;
+  private completionTokens = 0;
+  private totalTokens = 0;
+  private totalAiLatencyMs = 0;
+  private lastTelemetry: AiTelemetry | null = null;
 
-  constructor() {
-    this.geminiApiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
-    this.openaiApiKey = process.env.OPENAI_API_KEY;
-    this.geminiModel = process.env.GEMINI_MODEL || "gemini-2.5-flash";
-    this.openaiModel = process.env.OPENAI_MODEL || "gpt-4o-mini";
+  constructor(options?: {
+    geminiApiKey?: string;
+    openaiApiKey?: string;
+    geminiModel?: string;
+    openaiModel?: string;
+  }) {
+    this.geminiApiKey = options?.geminiApiKey ?? (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY);
+    this.openaiApiKey = options?.openaiApiKey ?? process.env.OPENAI_API_KEY;
+    this.geminiModel = options?.geminiModel ?? (process.env.GEMINI_MODEL || "gemini-2.5-flash");
+    this.openaiModel = options?.openaiModel ?? (process.env.OPENAI_MODEL || "gpt-4o-mini");
   }
 
   isConfigured(): boolean {
@@ -31,6 +59,49 @@ export class AiService {
     if (this.geminiApiKey && this.geminiApiKey.trim()) return "gemini";
     if (this.openaiApiKey && this.openaiApiKey.trim()) return "openai";
     return "deterministic";
+  }
+
+  getActiveModel(): string {
+    const provider = this.getActiveProvider();
+    if (provider === "gemini") return this.geminiModel;
+    if (provider === "openai") return this.openaiModel;
+    return "deterministic";
+  }
+
+  getLastTelemetry(): AiTelemetry | null {
+    return this.lastTelemetry;
+  }
+
+  getTelemetrySummary(): AiTelemetrySummary {
+    return {
+      provider: this.getActiveProvider(),
+      activeModel: this.getActiveModel(),
+      totalCalls: this.totalCalls,
+      promptTokens: this.promptTokens,
+      completionTokens: this.completionTokens,
+      totalTokens: this.totalTokens,
+      avgAiLatencyMs:
+        this.totalCalls > 0 ? Math.round(this.totalAiLatencyMs / this.totalCalls) : 0,
+      lastTelemetry: this.lastTelemetry,
+    };
+  }
+
+  resetTelemetry(): void {
+    this.totalCalls = 0;
+    this.promptTokens = 0;
+    this.completionTokens = 0;
+    this.totalTokens = 0;
+    this.totalAiLatencyMs = 0;
+    this.lastTelemetry = null;
+  }
+
+  private recordTelemetry(telemetry: AiTelemetry): void {
+    this.totalCalls += 1;
+    this.promptTokens += telemetry.promptTokens;
+    this.completionTokens += telemetry.completionTokens;
+    this.totalTokens += telemetry.totalTokens;
+    this.totalAiLatencyMs += telemetry.aiLatencyMs;
+    this.lastTelemetry = telemetry;
   }
 
   /**
@@ -69,9 +140,9 @@ export class AiService {
           '  "workerOutput": "extracted worker claim and transaction details"\n' +
           "}\n";
 
-        const rawJson = await this.callLlm(prompt);
-        if (rawJson) {
-          const cleaned = rawJson.replace(/```(?:json)?/gi, "").trim();
+        const llmResult = await this.callLlm(prompt);
+        if (llmResult.text) {
+          const cleaned = llmResult.text.replace(/```(?:json)?/gi, "").trim();
           const parsed = JSON.parse(cleaned) as {
             isVerification?: boolean;
             task?: string;
@@ -84,6 +155,7 @@ export class AiService {
               task: parsed.task,
               workerOutput: parsed.workerOutput,
               confidence: 0.95,
+              telemetry: llmResult.telemetry ?? undefined,
             };
           }
         }
@@ -145,9 +217,9 @@ export class AiService {
           "3. If FAILED, clearly explain the difference/deficit (e.g. expected amount vs observed amount) and advise what the worker needs to correct.\n" +
           "4. Keep the message well-formatted with concise bullets and emoji suitable for Telegram.";
 
-        const response = await this.callLlm(prompt);
-        if (response && response.trim()) {
-          return response.trim();
+        const llmResult = await this.callLlm(prompt);
+        if (llmResult.text && llmResult.text.trim()) {
+          return llmResult.text.trim();
         }
       } catch (err) {
         console.warn("[VeraOS AI] Error in AI verdict explanation, falling back to deterministic template:", (err as Error).message);
@@ -174,20 +246,21 @@ export class AiService {
   /**
    * Internal dispatcher for LLM API calls (Gemini or OpenAI).
    */
-  private async callLlm(prompt: string): Promise<string | null> {
+  private async callLlm(prompt: string): Promise<LlmCallResult> {
     if (this.geminiApiKey) {
       return this.callGemini(prompt);
     }
     if (this.openaiApiKey) {
       return this.callOpenAi(prompt);
     }
-    return null;
+    return { text: null, telemetry: null };
   }
 
-  private async callGemini(prompt: string): Promise<string | null> {
+  private async callGemini(prompt: string): Promise<LlmCallResult> {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${this.geminiModel}:generateContent?key=${this.geminiApiKey}`;
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 10000);
+    const startedAt = performance.now();
 
     try {
       const res = await fetch(url, {
@@ -203,14 +276,21 @@ export class AiService {
         signal: controller.signal,
       });
       clearTimeout(timeoutId);
+      const aiLatencyMs = Math.max(0, Math.round(performance.now() - startedAt));
 
       if (!res.ok) {
         const errData = await res.text();
         console.warn(`[VeraOS AI] Gemini API returned status ${res.status}:`, errData);
-        return null;
+        return { text: null, telemetry: null };
       }
 
       const json = (await res.json()) as {
+        modelVersion?: string;
+        usageMetadata?: {
+          promptTokenCount?: number;
+          candidatesTokenCount?: number;
+          totalTokenCount?: number;
+        };
         candidates?: Array<{
           content?: {
             parts?: Array<{ text?: string }>;
@@ -218,18 +298,36 @@ export class AiService {
         }>;
       };
 
-      return json.candidates?.[0]?.content?.parts?.[0]?.text || null;
+      const promptTokens = json.usageMetadata?.promptTokenCount ?? 0;
+      const completionTokens = json.usageMetadata?.candidatesTokenCount ?? 0;
+      const totalTokens = json.usageMetadata?.totalTokenCount ?? promptTokens + completionTokens;
+      const telemetry: AiTelemetry = {
+        provider: "gemini",
+        model: json.modelVersion || this.geminiModel,
+        promptTokens,
+        completionTokens,
+        totalTokens,
+        aiLatencyMs,
+        recordedAt: new Date().toISOString(),
+      };
+      this.recordTelemetry(telemetry);
+
+      return {
+        text: json.candidates?.[0]?.content?.parts?.[0]?.text || null,
+        telemetry,
+      };
     } catch (err) {
       clearTimeout(timeoutId);
       console.warn("[VeraOS AI] Network error calling Gemini API:", (err as Error).message);
-      return null;
+      return { text: null, telemetry: null };
     }
   }
 
-  private async callOpenAi(prompt: string): Promise<string | null> {
+  private async callOpenAi(prompt: string): Promise<LlmCallResult> {
     const url = "https://api.openai.com/v1/chat/completions";
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 10000);
+    const startedAt = performance.now();
 
     try {
       const res = await fetch(url, {
@@ -247,24 +345,48 @@ export class AiService {
         signal: controller.signal,
       });
       clearTimeout(timeoutId);
+      const aiLatencyMs = Math.max(0, Math.round(performance.now() - startedAt));
 
       if (!res.ok) {
         const errData = await res.text();
         console.warn(`[VeraOS AI] OpenAI API returned status ${res.status}:`, errData);
-        return null;
+        return { text: null, telemetry: null };
       }
 
       const json = (await res.json()) as {
+        model?: string;
+        usage?: {
+          prompt_tokens?: number;
+          completion_tokens?: number;
+          total_tokens?: number;
+        };
         choices?: Array<{
           message?: { content?: string };
         }>;
       };
 
-      return json.choices?.[0]?.message?.content || null;
+      const promptTokens = json.usage?.prompt_tokens ?? 0;
+      const completionTokens = json.usage?.completion_tokens ?? 0;
+      const totalTokens = json.usage?.total_tokens ?? promptTokens + completionTokens;
+      const telemetry: AiTelemetry = {
+        provider: "openai",
+        model: json.model || this.openaiModel,
+        promptTokens,
+        completionTokens,
+        totalTokens,
+        aiLatencyMs,
+        recordedAt: new Date().toISOString(),
+      };
+      this.recordTelemetry(telemetry);
+
+      return {
+        text: json.choices?.[0]?.message?.content || null,
+        telemetry,
+      };
     } catch (err) {
       clearTimeout(timeoutId);
       console.warn("[VeraOS AI] Network error calling OpenAI API:", (err as Error).message);
-      return null;
+      return { text: null, telemetry: null };
     }
   }
 }
