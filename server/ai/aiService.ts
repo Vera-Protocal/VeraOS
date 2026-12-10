@@ -7,17 +7,52 @@ export interface ParsedVerificationPrompt {
   confidence?: number;
 }
 
+export const DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1";
+
+export interface AiServiceOptions {
+  geminiApiKey?: string;
+  openaiApiKey?: string;
+  geminiModel?: string;
+  openaiModel?: string;
+  openaiBaseUrl?: string;
+}
+
+/**
+ * Normalizes an OpenAI-compatible base URL into a chat completions endpoint URL.
+ * Supports OpenAI, Ollama (http://localhost:11434/v1), vLLM, and Azure OpenAI endpoints.
+ */
+export function resolveOpenAiChatCompletionsUrl(baseUrl?: string): string {
+  const raw = (baseUrl && baseUrl.trim()) || DEFAULT_OPENAI_BASE_URL;
+  const trimmed = raw.replace(/\/+$/, "");
+  if (/\/chat\/completions(?:\?.*)?$/i.test(trimmed)) {
+    return trimmed;
+  }
+  return `${trimmed}/chat/completions`;
+}
+
 export class AiService {
   private geminiApiKey?: string;
   private openaiApiKey?: string;
   private geminiModel: string;
   private openaiModel: string;
+  private openaiBaseUrl: string;
 
-  constructor() {
-    this.geminiApiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
-    this.openaiApiKey = process.env.OPENAI_API_KEY;
-    this.geminiModel = process.env.GEMINI_MODEL || "gemini-2.5-flash";
-    this.openaiModel = process.env.OPENAI_MODEL || "gpt-4o-mini";
+  constructor(options: AiServiceOptions = {}) {
+    this.geminiApiKey = options.geminiApiKey ?? (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY);
+    this.openaiApiKey = options.openaiApiKey ?? process.env.OPENAI_API_KEY;
+    this.geminiModel = options.geminiModel ?? (process.env.GEMINI_MODEL || "gemini-2.5-flash");
+    this.openaiModel = options.openaiModel ?? (process.env.OPENAI_MODEL || "gpt-4o-mini");
+    this.openaiBaseUrl =
+      (options.openaiBaseUrl ?? process.env.OPENAI_BASE_URL ?? DEFAULT_OPENAI_BASE_URL).trim() ||
+      DEFAULT_OPENAI_BASE_URL;
+  }
+
+  getOpenAiBaseUrl(): string {
+    return this.openaiBaseUrl;
+  }
+
+  getOpenAiEndpointUrl(): string {
+    return resolveOpenAiChatCompletionsUrl(this.openaiBaseUrl);
   }
 
   isConfigured(): boolean {
@@ -227,17 +262,20 @@ export class AiService {
   }
 
   private async callOpenAi(prompt: string): Promise<string | null> {
-    const url = "https://api.openai.com/v1/chat/completions";
+    const url = this.getOpenAiEndpointUrl();
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 10000);
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
+    if (this.openaiApiKey && this.openaiApiKey.trim()) {
+      headers.Authorization = `Bearer ${this.openaiApiKey.trim()}`;
+    }
 
     try {
       const res = await fetch(url, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${this.openaiApiKey}`,
-        },
+        headers,
         body: JSON.stringify({
           model: this.openaiModel,
           messages: [{ role: "user", content: prompt }],

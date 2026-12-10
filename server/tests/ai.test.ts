@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
-import { AiService } from "../ai/aiService.js";
+import { AiService, DEFAULT_OPENAI_BASE_URL, resolveOpenAiChatCompletionsUrl } from "../ai/aiService.js";
 import { handleApiRequest } from "../api/routes.js";
 import { VeraTelegramBot, type TelegramUpdate } from "../telegram/bot.js";
 import type { VerificationRecord } from "../types/domain.js";
@@ -265,4 +265,77 @@ test("Telegram Bot AI: explain_verdict callback query triggers analysis", async 
   const res = await bot.handleUpdate(callbackUpdate);
   assert.equal(res.handled, true);
   assert.ok(res.reply?.includes("🤖 VeraOS AI Analysis"));
+});
+
+test("AiService: resolveOpenAiChatCompletionsUrl defaults to OpenAI and normalizes custom base URLs", () => {
+  assert.equal(resolveOpenAiChatCompletionsUrl(), `${DEFAULT_OPENAI_BASE_URL}/chat/completions`);
+  assert.equal(resolveOpenAiChatCompletionsUrl("  "), `${DEFAULT_OPENAI_BASE_URL}/chat/completions`);
+  assert.equal(
+    resolveOpenAiChatCompletionsUrl("http://localhost:11434/v1"),
+    "http://localhost:11434/v1/chat/completions"
+  );
+  assert.equal(
+    resolveOpenAiChatCompletionsUrl("http://localhost:11434/v1///"),
+    "http://localhost:11434/v1/chat/completions"
+  );
+  assert.equal(
+    resolveOpenAiChatCompletionsUrl("https://my-resource.openai.azure.com/openai/deployments/gpt4/chat/completions?api-version=2024-02-01"),
+    "https://my-resource.openai.azure.com/openai/deployments/gpt4/chat/completions?api-version=2024-02-01"
+  );
+});
+
+test("AiService: reads OPENAI_BASE_URL from env and sends requests to custom endpoint", async () => {
+  const prevBaseUrl = process.env.OPENAI_BASE_URL;
+  const prevOpenAiKey = process.env.OPENAI_API_KEY;
+  const prevGeminiKey = process.env.GEMINI_API_KEY;
+  const prevFetch = globalThis.fetch;
+
+  let capturedUrl = "";
+  let capturedAuth = "";
+
+  try {
+    process.env.OPENAI_BASE_URL = "http://localhost:11434/v1/";
+    process.env.OPENAI_API_KEY = "test-local-key";
+    delete process.env.GEMINI_API_KEY;
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      capturedUrl = String(input);
+      const headers = init?.headers as Record<string, string> | undefined;
+      capturedAuth = headers?.Authorization || "";
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  isVerification: true,
+                  task: "Pay 10 USDC",
+                  workerOutput: "Paid 10 USDC tx abc",
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }) as typeof fetch;
+
+    const ai = new AiService();
+    assert.equal(ai.getOpenAiEndpointUrl(), "http://localhost:11434/v1/chat/completions");
+
+    const parsed = await ai.parseVerificationPrompt("Please verify my agent paid 10 USDC");
+    assert.equal(capturedUrl, "http://localhost:11434/v1/chat/completions");
+    assert.equal(capturedAuth, "Bearer test-local-key");
+    assert.equal(parsed.isVerification, true);
+    assert.equal(parsed.task, "Pay 10 USDC");
+    assert.equal(parsed.workerOutput, "Paid 10 USDC tx abc");
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevBaseUrl === undefined) delete process.env.OPENAI_BASE_URL;
+    else process.env.OPENAI_BASE_URL = prevBaseUrl;
+    if (prevOpenAiKey === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = prevOpenAiKey;
+    if (prevGeminiKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevGeminiKey;
+  }
 });
