@@ -109,6 +109,7 @@ export interface VerificationRequest {
     name?: string;
     output: string;
   };
+  workerArtifacts?: unknown;
   telegramUserId?: number | string;
   telegramChatId?: number | string;
   options?: {

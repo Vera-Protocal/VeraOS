@@ -47,6 +47,7 @@ export class VerificationPipeline {
     const context: VerificationContext = {
       task: request.task,
       workerOutput: request.worker.output,
+      workerArtifacts: request.workerArtifacts,
       options: contextOptions,
     };
 

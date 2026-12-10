@@ -7,6 +7,7 @@ import type {
 import type { VerificationContext } from "./evidenceProviders/provider.js";
 import { deterministicProvider } from "./evidenceProviders/deterministicProvider.js";
 import { workerOutputProvider } from "./evidenceProviders/workerOutputProvider.js";
+import { logEvidenceProvider, type LogReconciliationResult } from "./evidenceProviders/logEvidenceProvider.js";
 import {
   ConsensusProvider,
   consensusProvider as defaultConsensusProvider,
@@ -18,6 +19,7 @@ export interface CheckEngineResult {
   checks: VerificationCheck[];
   evidence: Evidence[];
   consensusResults?: Record<string, ConsensusEvidenceResult>;
+  logReconciliation?: LogReconciliationResult;
 }
 
 export class CheckEngine {
@@ -92,11 +94,20 @@ export class CheckEngine {
       });
     }
 
+    let logReconciliation: LogReconciliationResult | undefined;
+    if (context.workerArtifacts !== undefined) {
+      const parsedLogs = logEvidenceProvider.parseWorkerArtifacts(context.workerArtifacts);
+      if (parsedLogs && parsedLogs.length > 0) {
+        logReconciliation = logEvidenceProvider.evaluateLogs(parsedLogs);
+      }
+    }
+
     return {
       requirements: updatedRequirements,
       checks,
       evidence: allEvidence,
       ...(Object.keys(consensusResults).length > 0 ? { consensusResults } : {}),
+      ...(logReconciliation ? { logReconciliation } : {}),
     };
   }
 }

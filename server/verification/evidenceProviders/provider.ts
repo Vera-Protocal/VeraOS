@@ -13,6 +13,7 @@ export interface EvidenceResult {
 export interface VerificationContext {
   task: string;
   workerOutput: string;
+  workerArtifacts?: unknown;
   options?: {
     deterministicOverride?: {
       actualPaymentAmount?: number;

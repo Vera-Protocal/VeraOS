@@ -67,19 +67,140 @@ export class LogEvidenceProvider implements EvidenceProvider {
     return entries;
   }
 
-  parseLogsFromContext(context: VerificationContext): LogEntry[] {
-    if (context.options && (context.options as Record<string, unknown>).logArtifact) {
-      const art = (context.options as Record<string, unknown>).logArtifact;
-      if (Array.isArray(art)) {
-        return art as LogEntry[];
-      }
-      if (typeof art === "string") {
-        try {
-          const parsed = JSON.parse(art);
-          if (Array.isArray(parsed)) return parsed as LogEntry[];
-        } catch {
-          // Parse lines
+  private normalizeEntry(raw: Record<string, unknown>): LogEntry | null {
+    const id = String(raw.id ?? raw.charge_id ?? raw.transaction_id ?? raw.tx_id ?? "").trim();
+    if (!id) return null;
+    const rawAmount = raw.amount ?? raw.total ?? 0;
+    const amount =
+      typeof rawAmount === "number"
+        ? rawAmount
+        : parseFloat(String(rawAmount).replace(/[$,]/g, "").trim());
+    const statusRaw = String(raw.status ?? "succeeded").trim().toLowerCase();
+    const status: LogEntry["status"] =
+      statusRaw === "failed" || statusRaw === "error" || statusRaw === "rejected" || statusRaw === "declined"
+        ? "failed"
+        : statusRaw === "refunded"
+        ? "refunded"
+        : statusRaw === "pending"
+        ? "pending"
+        : "succeeded";
+
+    return {
+      id,
+      amount: Number.isFinite(amount) ? amount : 0,
+      currency: raw.currency ? String(raw.currency).trim() : "USD",
+      status,
+      customer: raw.customer ? String(raw.customer).trim() : undefined,
+      timestamp: raw.timestamp ? String(raw.timestamp).trim() : undefined,
+      code: typeof raw.code === "number" ? raw.code : undefined,
+      reason: raw.reason ? String(raw.reason).trim() : undefined,
+    };
+  }
+
+  parseCsvLogs(csvText: string): LogEntry[] {
+    const lines = csvText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (lines.length < 2) return [];
+
+    const parseCsvRow = (line: string): string[] => {
+      const cells: string[] = [];
+      let current = "";
+      let inQuotes = false;
+      for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (ch === '"') {
+          if (inQuotes && line[i + 1] === '"') {
+            current += '"';
+            i++;
+          } else {
+            inQuotes = !inQuotes;
+          }
+        } else if (ch === "," && !inQuotes) {
+          cells.push(current.trim());
+          current = "";
+        } else {
+          current += ch;
         }
+      }
+      cells.push(current.trim());
+      return cells;
+    };
+
+    const headers = parseCsvRow(lines[0]).map((h) => h.toLowerCase());
+    const entries: LogEntry[] = [];
+    for (let i = 1; i < lines.length; i++) {
+      const values = parseCsvRow(lines[i]);
+      const rowObj: Record<string, unknown> = {};
+      for (let c = 0; c < headers.length; c++) {
+        rowObj[headers[c]] = values[c] ?? "";
+      }
+      const entry = this.normalizeEntry(rowObj);
+      if (entry) entries.push(entry);
+    }
+    return entries;
+  }
+
+  parseWorkerArtifacts(artifact: unknown): LogEntry[] | null {
+    if (!artifact) return null;
+
+    if (Array.isArray(artifact)) {
+      const normalized = artifact
+        .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object")
+        .map((item) => this.normalizeEntry(item))
+        .filter((e): e is LogEntry => e !== null);
+      return normalized.length > 0 ? normalized : null;
+    }
+
+    if (typeof artifact === "string") {
+      const trimmed = artifact.trim();
+      if (!trimmed) return null;
+      if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          if (Array.isArray(parsed)) {
+            return this.parseWorkerArtifacts(parsed);
+          }
+          if (parsed && typeof parsed === "object" && Array.isArray((parsed as Record<string, unknown>).rows)) {
+            return this.parseWorkerArtifacts((parsed as Record<string, unknown>).rows);
+          }
+        } catch {
+          // Fall through to CSV parser
+        }
+      }
+      const csvEntries = this.parseCsvLogs(trimmed);
+      return csvEntries.length > 0 ? csvEntries : null;
+    }
+
+    if (typeof artifact === "object") {
+      const obj = artifact as Record<string, unknown>;
+      if (Array.isArray(obj.rows)) {
+        return this.parseWorkerArtifacts(obj.rows);
+      }
+      if (typeof obj.content === "string") {
+        if (obj.format === "csv") {
+          const csvEntries = this.parseCsvLogs(obj.content);
+          return csvEntries.length > 0 ? csvEntries : null;
+        }
+        return this.parseWorkerArtifacts(obj.content);
+      }
+    }
+
+    return null;
+  }
+
+  parseLogsFromContext(context: VerificationContext): LogEntry[] {
+    if (context.workerArtifacts !== undefined) {
+      const parsed = this.parseWorkerArtifacts(context.workerArtifacts);
+      if (parsed && parsed.length > 0) {
+        return parsed;
+      }
+    }
+    if (context.options && (context.options as Record<string, unknown>).logArtifact) {
+      const parsed = this.parseWorkerArtifacts((context.options as Record<string, unknown>).logArtifact);
+      if (parsed && parsed.length > 0) {
+        return parsed;
       }
     }
     return this.getDefaultLogBatch();

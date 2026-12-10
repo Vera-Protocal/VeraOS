@@ -77,3 +77,73 @@ test("Log Audit Agent: Duplicate transaction ID detection triggers invariant bre
   assert.equal(truth.duplicateCount, 1);
   assert.deepEqual(truth.duplicateIds, ["ch_001"]);
 });
+
+import { VerificationRequestSchema, normalizeVerificationRequest } from "../types/schemas.js";
+import { checkEngine } from "../verification/checkEngine.js";
+
+test("Log Audit Agent: VerificationRequestSchema accepts CSV and JSON workerArtifacts", () => {
+  const csvPayload = {
+    task: "Reconcile payment logs: verify total volume of $350, failed charges <= 1, and 0 duplicates.",
+    worker: {
+      id: "csv_audit_bot",
+      output: "Reconciled 3 charges. Total volume: $350.00 USD. Found 1 failed charges ($50.00). 0 duplicates detected.",
+    },
+    workerArtifacts: "id,amount,status,currency,reason\nch_1,200,succeeded,USD,\nch_2,150,succeeded,USD,\nch_3,50,failed,USD,card_declined",
+  };
+
+  const parsed = VerificationRequestSchema.safeParse(csvPayload);
+  assert.equal(parsed.success, true);
+  if (parsed.success) {
+    const normalized = normalizeVerificationRequest(parsed.data);
+    assert.equal(typeof normalized.workerArtifacts, "string");
+  }
+});
+
+test("Log Audit Agent: deterministic CSV workerArtifacts parser computes exact aggregates and verifies", async () => {
+  const csvLogs = [
+    "id,amount,status,currency,reason",
+    "ch_101,250.50,succeeded,USD,",
+    "ch_102,149.50,succeeded,USD,",
+    "ch_103,75.00,failed,USD,insufficient_funds",
+  ].join("\n");
+
+  const record = await verificationPipeline.run({
+    task: "Reconcile payment logs: verify total volume of $400, failed charges <= 1, and 0 duplicate payout IDs.",
+    worker: {
+      id: "web2_csv_auditor",
+      output: "Reconciled 3 charges. Total volume: $400.00 USD. Found 1 failed charges ($75.00). 0 duplicates detected.",
+    },
+    workerArtifacts: csvLogs,
+  });
+
+  assert.equal(record.verdict.status, "VERIFIED");
+  assert.equal(record.verdict.failed, 0);
+});
+
+test("Log Audit Agent: CheckEngine computes exact JSON workerArtifacts aggregates and catches hidden duplicates/failures", async () => {
+  const jsonLogs = [
+    { id: "tx_01", amount: 500, status: "succeeded" },
+    { id: "tx_02", amount: 300, status: "succeeded" },
+    { id: "tx_01", amount: 500, status: "succeeded" }, // duplicate
+    { id: "tx_03", amount: 90, status: "failed", reason: "expired_card" },
+  ];
+
+  const reqs = requirementExtractor.extract(
+    "Reconcile payment logs: verify total volume of $1,300, failed charges <= 1, and 0 duplicates."
+  );
+  const workerOutput = "Reconciled 4 charges. Total volume: $1,300.00. Found 0 failed charges. 0 duplicates detected.";
+  const claims = claimExtractor.extract(workerOutput, reqs);
+
+  const checkResult = await checkEngine.executeChecks(reqs, claims, {
+    task: "Reconcile payment logs",
+    workerOutput,
+    workerArtifacts: jsonLogs,
+  });
+
+  assert.ok(checkResult.logReconciliation);
+  assert.equal(checkResult.logReconciliation.totalVolume, 1300);
+  assert.equal(checkResult.logReconciliation.failedCount, 1);
+  assert.equal(checkResult.logReconciliation.duplicateCount, 1);
+  assert.deepEqual(checkResult.logReconciliation.duplicateIds, ["tx_01"]);
+  assert.ok(checkResult.checks.some((c) => c.status === "failed"));
+});
