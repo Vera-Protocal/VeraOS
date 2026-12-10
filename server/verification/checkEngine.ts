@@ -1,3 +1,4 @@
+import { logger } from "../utils/logger.js";
 import type {
   Requirement,
   WorkerClaim,
@@ -91,6 +92,16 @@ export class CheckEngine {
         status: finalStatus,
       });
     }
+
+    const passedCount = checks.filter((c) => c.status === "passed").length;
+    const failedCount = checks.filter((c) => c.status === "failed").length;
+    logger.info("CheckEngine completed requirement checks", {
+      verificationId: context.verificationId,
+      requirementCount: requirements.length,
+      passedCount,
+      failedCount,
+      consensusEnabled: shouldRunConsensus,
+    });
 
     return {
       requirements: updatedRequirements,
