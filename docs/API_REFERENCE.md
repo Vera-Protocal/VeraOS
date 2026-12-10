@@ -139,3 +139,26 @@ Resubmits work for verification after an agent applies remediation directives.
 
 #### Response `200 OK`
 Returns the updated `VerificationRecord` with `verdict.status: "VERIFIED"`.
+
+---
+
+## 4. Outbound Webhook Signature Verification
+
+When `VERAOS_WEBHOOK_SIGNING_SECRET` is configured, VeraOS signs every outbound webhook callback sent to `options.webhookUrl` using **HMAC-SHA256** and attaches two headers:
+
+- `X-VeraOS-Timestamp`: Unix timestamp in seconds when the webhook was signed.
+- `X-VeraOS-Signature`: `sha256=<hex_digest>` computed over `${timestamp}.${rawBody}`.
+
+### Verifying Signatures (Node.js)
+```ts
+import crypto from "node:crypto";
+
+function verifyVeraOSWebhook(rawBody: string, timestamp: string, signature: string, secret: string): boolean {
+  const ageSeconds = Math.abs(Math.floor(Date.now() / 1000) - Number(timestamp));
+  if (!Number.isFinite(ageSeconds) || ageSeconds > 300) return false; // 5-minute replay window
+  const expected = `sha256=${crypto.createHmac("sha256", secret).update(`${timestamp}.${rawBody}`).digest("hex")}`;
+  const a = Buffer.from(expected, "utf-8");
+  const b = Buffer.from(signature, "utf-8");
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+```
