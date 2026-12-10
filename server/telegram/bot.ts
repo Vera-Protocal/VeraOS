@@ -64,6 +64,120 @@ export interface SentMessageRecord {
   timestamp: string;
 }
 
+export interface RateLimitConfig {
+  maxCommandsPerWindow: number;
+  windowMs: number;
+}
+
+export interface RateLimitResult {
+  allowed: boolean;
+  remainingTokens: number;
+  retryAfterSec: number;
+}
+
+interface TokenBucketState {
+  tokens: number;
+  lastRefillAt: number;
+}
+
+export const DEFAULT_CHAT_RATE_LIMIT_MAX = 10;
+export const DEFAULT_CHAT_RATE_LIMIT_WINDOW_MS = 60_000;
+
+/**
+ * Per-chat token-bucket rate limiter protecting Telegram bot commands
+ * (e.g. /verify) from group chat floods and Stellar RPC / Gemini quota exhaustion.
+ */
+export class ChatRateLimiter {
+  private buckets = new Map<number, TokenBucketState>();
+  private maxTokens: number;
+  private windowMs: number;
+
+  constructor(config?: Partial<RateLimitConfig>) {
+    const envMax = Number(process.env.TELEGRAM_RATE_LIMIT_MAX);
+    const envWindow = Number(process.env.TELEGRAM_RATE_LIMIT_WINDOW_MS);
+    this.maxTokens =
+      config?.maxCommandsPerWindow && config.maxCommandsPerWindow > 0
+        ? config.maxCommandsPerWindow
+        : Number.isFinite(envMax) && envMax > 0
+          ? envMax
+          : DEFAULT_CHAT_RATE_LIMIT_MAX;
+    this.windowMs =
+      config?.windowMs && config.windowMs > 0
+        ? config.windowMs
+        : Number.isFinite(envWindow) && envWindow > 0
+          ? envWindow
+          : DEFAULT_CHAT_RATE_LIMIT_WINDOW_MS;
+  }
+
+  configure(config: Partial<RateLimitConfig>): void {
+    if (config.maxCommandsPerWindow && config.maxCommandsPerWindow > 0) {
+      this.maxTokens = config.maxCommandsPerWindow;
+    }
+    if (config.windowMs && config.windowMs > 0) {
+      this.windowMs = config.windowMs;
+    }
+    this.buckets.clear();
+  }
+
+  reset(): void {
+    this.buckets.clear();
+  }
+
+  private refill(bucket: TokenBucketState, now: number): void {
+    if (now <= bucket.lastRefillAt) return;
+    const elapsedMs = now - bucket.lastRefillAt;
+    const refillRatePerMs = this.maxTokens / this.windowMs;
+    bucket.tokens = Math.min(this.maxTokens, bucket.tokens + elapsedMs * refillRatePerMs);
+    bucket.lastRefillAt = now;
+  }
+
+  consume(chatId: number, now = Date.now()): RateLimitResult {
+    let bucket = this.buckets.get(chatId);
+    if (!bucket) {
+      bucket = { tokens: this.maxTokens, lastRefillAt: now };
+      this.buckets.set(chatId, bucket);
+    } else {
+      this.refill(bucket, now);
+    }
+
+    if (bucket.tokens >= 1) {
+      bucket.tokens -= 1;
+      return {
+        allowed: true,
+        remainingTokens: Math.floor(bucket.tokens),
+        retryAfterSec: 0,
+      };
+    }
+
+    const tokensNeeded = 1 - bucket.tokens;
+    const msPerToken = this.windowMs / this.maxTokens;
+    const retryAfterSec = Math.max(1, Math.ceil((tokensNeeded * msPerToken) / 1000));
+    return {
+      allowed: false,
+      remainingTokens: 0,
+      retryAfterSec,
+    };
+  }
+
+  peek(chatId: number, now = Date.now()): RateLimitResult {
+    const bucket = this.buckets.get(chatId);
+    if (!bucket) {
+      return { allowed: true, remainingTokens: this.maxTokens, retryAfterSec: 0 };
+    }
+    const elapsedMs = Math.max(0, now - bucket.lastRefillAt);
+    const projected = Math.min(this.maxTokens, bucket.tokens + elapsedMs * (this.maxTokens / this.windowMs));
+    if (projected >= 1) {
+      return { allowed: true, remainingTokens: Math.floor(projected), retryAfterSec: 0 };
+    }
+    const msPerToken = this.windowMs / this.maxTokens;
+    return {
+      allowed: false,
+      remainingTokens: 0,
+      retryAfterSec: Math.max(1, Math.ceil(((1 - projected) * msPerToken) / 1000)),
+    };
+  }
+}
+
 export class VeraTelegramBot {
   private botToken: string;
   private apiBaseUrl: string;
@@ -81,8 +195,8 @@ export class VeraTelegramBot {
   // Session state storage per chat
   private sessions = new Map<number, UserSession>();
 
-  // Rate limiter: max 30 commands per minute per user/chat
-  private rateLimits = new Map<number, { count: number; resetAt: number }>();
+  // Token-bucket rate limiter: default 10 commands per minute per chat_id
+  private rateLimiter = new ChatRateLimiter();
 
   // In-memory inspection log for tests and telemetry
   public sentMessages: SentMessageRecord[] = [];
@@ -412,19 +526,21 @@ export class VeraTelegramBot {
     }
   }
 
-  // --- Rate Limiting ---
-  private isRateLimited(userIdOrChatId: number): boolean {
-    const now = Date.now();
-    const entry = this.rateLimits.get(userIdOrChatId);
-    if (!entry || now > entry.resetAt) {
-      this.rateLimits.set(userIdOrChatId, { count: 1, resetAt: now + 60_000 });
-      return false;
-    }
-    if (entry.count >= 30) {
-      return true;
-    }
-    entry.count++;
-    return false;
+  // --- Per-Chat Token-Bucket Rate Limiting ---
+  configureRateLimit(config: Partial<RateLimitConfig>): void {
+    this.rateLimiter.configure(config);
+  }
+
+  resetRateLimits(): void {
+    this.rateLimiter.reset();
+  }
+
+  getRateLimitStatus(chatId: number): RateLimitResult {
+    return this.rateLimiter.peek(chatId);
+  }
+
+  private consumeChatRateLimit(chatId: number): RateLimitResult {
+    return this.rateLimiter.consume(chatId);
   }
 
   // --- Session Management ---
@@ -465,9 +581,10 @@ export class VeraTelegramBot {
     const userId = message.from?.id || chatId;
     const rawText = message.text.trim();
 
-    // Check rate limits
-    if (this.isRateLimited(userId)) {
-      const reply = "⚠️ Rate limit exceeded. Please wait a moment before sending another command.";
+    // Enforce per-chat token-bucket rate limit
+    const rateLimit = this.consumeChatRateLimit(chatId);
+    if (!rateLimit.allowed) {
+      const reply = `⏳ Rate limit exceeded for this chat. Please wait ${rateLimit.retryAfterSec}s before sending another command.`;
       await this.sendMessage(chatId, reply);
       return { handled: true, reply };
     }
