@@ -838,10 +838,32 @@ export async function handleApiRequest(
         return true;
       }
 
-      if (record.attempt >= record.maxAttempts) {
-        sendJson(res, 400, {
-          error: "Max Attempts Exceeded",
-          message: `Verification '${id}' has reached maximum attempt limit (${record.maxAttempts}).`,
+      if (record.attempt >= record.maxAttempts || record.locked || record.status === "ESCALATED") {
+        const escalatedAt = record.escalatedAt || new Date().toISOString();
+        if (!record.locked || record.status !== "ESCALATED") {
+          record.status = "ESCALATED";
+          record.escalated = true;
+          record.locked = true;
+          record.escalatedAt = escalatedAt;
+          if (record.remediation) {
+            record.remediation.retryable = false;
+          }
+          await defaultRepository.update(record);
+        }
+        sendJson(res, 409, {
+          error: "MAX_ATTEMPTS_EXCEEDED",
+          code: "MAX_ATTEMPTS_EXCEEDED",
+          message: `Verification '${id}' has reached maximum attempt limit (${record.maxAttempts}) and is now locked in ESCALATED state.`,
+          status: "ESCALATED",
+          escalation: {
+            verificationId: record.displayId || record.id,
+            id: record.id,
+            currentAttempt: record.attempt,
+            maxAttempts: record.maxAttempts,
+            locked: true,
+            escalatedAt,
+            reason: "Maximum verification retry attempts exhausted; escalated for manual review.",
+          },
         });
         return true;
       }
