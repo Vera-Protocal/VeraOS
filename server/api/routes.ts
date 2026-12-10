@@ -13,6 +13,7 @@ import {
 } from "../types/schemas.js";
 import { defaultVeraDb } from "../db/database.js";
 import { AuthService } from "../auth/authService.js";
+import { createRequestId, getRequestContext, logger, runWithRequestContext } from "../utils/logger.js";
 
 try {
   process.loadEnvFile?.();
@@ -95,18 +96,44 @@ async function parseJsonBody<T>(req: IncomingMessage): Promise<T> {
 // Helper to send JSON responses
 function sendJson(res: ServerResponse, statusCode: number, data: unknown): void {
   const jsonStr = JSON.stringify(data);
-  res.writeHead(statusCode, {
+  const requestId = getRequestContext()?.requestId || (res.getHeader("X-Request-Id") as string | undefined);
+  const headers: Record<string, string> = {
     "Content-Type": "application/json",
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization",
-  });
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Request-Id",
+    "Access-Control-Expose-Headers": "X-Request-Id",
+  };
+  if (requestId) {
+    headers["X-Request-Id"] = requestId;
+  }
+  res.writeHead(statusCode, headers);
   res.end(jsonStr);
 }
 
 export async function handleApiRequest(
   req: IncomingMessage,
   res: ServerResponse
+): Promise<boolean> {
+  if (!req.url) {
+    return false;
+  }
+  const incomingReqId = req.headers["x-request-id"];
+  const requestId =
+    (typeof incomingReqId === "string" && incomingReqId.trim()) ||
+    (Array.isArray(incomingReqId) && incomingReqId[0]?.trim()) ||
+    createRequestId();
+  res.setHeader("X-Request-Id", requestId);
+
+  return runWithRequestContext({ requestId }, () =>
+    handleApiRequestInternal(req, res, requestId)
+  );
+}
+
+async function handleApiRequestInternal(
+  req: IncomingMessage,
+  res: ServerResponse,
+  requestId: string
 ): Promise<boolean> {
   if (!req.url) {
     return false;
@@ -673,7 +700,7 @@ export async function handleApiRequest(
               signal: AbortSignal.timeout(5000),
             });
           } catch (webhookErr) {
-            console.error(`[Webhook] Failed to dispatch verification callback to ${webhookUrl}:`, webhookErr);
+            logger.error("Failed to dispatch verification webhook callback", { requestId, webhookUrl, error: webhookErr instanceof Error ? webhookErr.message : String(webhookErr) });
           }
         });
       }

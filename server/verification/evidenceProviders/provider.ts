@@ -11,6 +11,7 @@ export interface EvidenceResult {
 }
 
 export interface VerificationContext {
+  verificationId?: string;
   task: string;
   workerOutput: string;
   options?: {
