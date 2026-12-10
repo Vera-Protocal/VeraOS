@@ -56,8 +56,16 @@ export class VerificationPipeline {
       evidence,
     } = await checkEngine.executeChecks(requirements, claims, context);
 
-    // 4. Mathematical Verdict Synthesis
+    // 4. Mathematical Verdict Synthesis & Deterministic SHA-256 Attestation Hash
     const verdict: Verdict = verdictEngine.synthesizeVerdict(checks);
+    const attestationHash = verdictEngine.computeAttestationHash({
+      taskPrompt: request.task,
+      invariants: evaluatedReqs,
+      evidence,
+      verdict,
+      timestamp: createdAt,
+    });
+    verdict.attestationHash = attestationHash;
 
     // 5. Remediation Directive Generation
     const attempt = attemptNumber;
@@ -179,6 +187,7 @@ export class VerificationPipeline {
       evidence,
       checks,
       verdict,
+      attestationHash,
       remediation,
       attempt,
       maxAttempts,

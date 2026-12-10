@@ -7,6 +7,7 @@ export const VerificationDetail: React.FC = () => {
   const { verification, loading } = useVerification(id);
   const [archived, setArchived] = useState(false);
   const [shared, setShared] = useState(false);
+  const [copiedHash, setCopiedHash] = useState(false);
 
   if (loading) {
     return (
@@ -93,6 +94,15 @@ export const VerificationDetail: React.FC = () => {
 
   const handleArchive = () => {
     setArchived(true);
+  };
+
+  const attestationHash = verification.attestationHash || verification.verdict?.attestationHash;
+
+  const handleCopyAttestation = () => {
+    if (!attestationHash) return;
+    navigator.clipboard.writeText(attestationHash);
+    setCopiedHash(true);
+    setTimeout(() => setCopiedHash(false), 2500);
   };
 
   // Find Stellar on-chain explorer link if available
@@ -185,6 +195,27 @@ export const VerificationDetail: React.FC = () => {
           <p className="text-xs sm:text-sm text-[#6B635B] mt-2 leading-relaxed max-w-2xl font-mono">
             {description}
           </p>
+          {attestationHash && (
+            <div className="mt-3 flex items-center gap-2 flex-wrap rounded-xl bg-[#FAF8F5] border border-[#E8E4DC] px-3 py-2">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#6B635B]">
+                SHA-256 Attestation
+              </span>
+              <code className="text-xs font-mono text-[#181311] break-all">
+                {attestationHash}
+              </code>
+              <button
+                type="button"
+                onClick={handleCopyAttestation}
+                className="ml-auto inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-[#E8E4DC] hover:bg-[#F3EFEA] text-[11px] font-medium text-[#181311] transition-colors"
+                aria-label="Copy attestation hash"
+              >
+                <span className="material-symbols-outlined text-[14px]">
+                  {copiedHash ? "check" : "content_copy"}
+                </span>
+                <span>{copiedHash ? "Copied" : "Copy"}</span>
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Actions */}

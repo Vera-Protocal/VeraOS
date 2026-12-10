@@ -74,6 +74,7 @@ export interface Verdict {
   total: number;
   summary: string;
   failureReasons: string[];
+  attestationHash?: string;
 }
 
 export interface RemediationDirective {
@@ -131,6 +132,7 @@ export interface VerificationRecord {
   evidence: Evidence[];
   checks: VerificationCheck[];
   verdict: Verdict;
+  attestationHash?: string;
   remediation?: RemediationPacket;
   attempt: number;
   maxAttempts: number;
