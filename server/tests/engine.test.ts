@@ -204,3 +204,83 @@ I completed the payment and sent 5 USDC.`;
     "Summary must state 3 structural requirements satisfied"
   );
 });
+
+import { IncomingMessage, ServerResponse } from "node:http";
+import { Socket } from "node:net";
+import { handleApiRequest } from "../api/routes.js";
+
+async function invokeRoute(method: string, url: string, body?: unknown): Promise<{ status: number; json: any }> {
+  const socket = new Socket();
+  const req = new IncomingMessage(socket);
+  req.method = method;
+  req.url = url;
+  req.headers = { host: "localhost", "content-type": "application/json" };
+  if (body !== undefined) {
+    (req as IncomingMessage & { body?: unknown }).body = body;
+  }
+
+  let statusCode = 200;
+  let responseBody = "";
+  const res = new ServerResponse(req);
+  res.writeHead = ((code: number) => {
+    statusCode = code;
+    return res;
+  }) as typeof res.writeHead;
+  res.end = ((chunk?: unknown) => {
+    if (chunk) responseBody += String(chunk);
+    return res;
+  }) as typeof res.end;
+
+  await handleApiRequest(req, res);
+  socket.destroy();
+  return { status: statusCode, json: responseBody ? JSON.parse(responseBody) : {} };
+}
+
+test("Test 7 — Strict maxAttempts lock transitions to ESCALATED and returns HTTP 409 MAX_ATTEMPTS_EXCEEDED", async () => {
+  // Attempt 1 (fails: requires 3 items, worker provides 2)
+  const createRes = await invokeRoute("POST", "/v1/verify", {
+    task: "Find 3 lending protocols on Stellar",
+    worker: { id: "worker-escalation-test", output: "1. Blend\n2. Aquarius" },
+    options: { maxAttempts: 3 },
+  });
+  assert.equal(createRes.status, 201);
+  const verificationId = createRes.json.id as string;
+  assert.equal(createRes.json.attempt, 1);
+  assert.equal(createRes.json.maxAttempts, 3);
+  assert.equal(createRes.json.record.status, "FAILED");
+  assert.equal(createRes.json.record.locked, false);
+
+  // Attempt 2 (still fails)
+  const retry2 = await invokeRoute("POST", `/v1/verify/${verificationId}/resubmit`, {
+    correctedWorkerOutput: "1. Blend\n2. Aquarius",
+  });
+  assert.equal(retry2.status, 200);
+  assert.equal(retry2.json.attempt, 2);
+  assert.equal(retry2.json.status, "FAILED");
+  assert.equal(retry2.json.locked, false);
+
+  // Attempt 3 (hits maxAttempts=3 -> transitions to locked ESCALATED state)
+  const retry3 = await invokeRoute("POST", `/v1/verify/${verificationId}/resubmit`, {
+    correctedWorkerOutput: "1. Blend\n2. Aquarius",
+  });
+  assert.equal(retry3.status, 200);
+  assert.equal(retry3.json.attempt, 3);
+  assert.equal(retry3.json.status, "ESCALATED");
+  assert.equal(retry3.json.escalated, true);
+  assert.equal(retry3.json.locked, true);
+  assert.ok(retry3.json.escalatedAt);
+  assert.equal(retry3.json.remediation.retryable, false);
+
+  // Attempt 4 (past maxAttempts -> HTTP 409 with structured MAX_ATTEMPTS_EXCEEDED + escalation metadata)
+  const retry4 = await invokeRoute("POST", `/v1/verify/${verificationId}/resubmit`, {
+    correctedWorkerOutput: "1. Blend\n2. Aquarius\n3. Soroswap",
+  });
+  assert.equal(retry4.status, 409);
+  assert.equal(retry4.json.error, "MAX_ATTEMPTS_EXCEEDED");
+  assert.equal(retry4.json.code, "MAX_ATTEMPTS_EXCEEDED");
+  assert.equal(retry4.json.status, "ESCALATED");
+  assert.equal(retry4.json.escalation.currentAttempt, 3);
+  assert.equal(retry4.json.escalation.maxAttempts, 3);
+  assert.equal(retry4.json.escalation.locked, true);
+  assert.ok(retry4.json.escalation.escalatedAt);
+});

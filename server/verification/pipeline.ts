@@ -72,10 +72,14 @@ export class VerificationPipeline {
           )
         : undefined;
 
-    // 6. Map to UI compatibility representation
-    const uiStatus =
+    // 6. Map to UI compatibility representation (with strict maxAttempts escalation lock)
+    const isEscalated = verdict.status !== "VERIFIED" && attempt >= maxAttempts;
+    const escalatedAt = isEscalated ? new Date().toISOString() : undefined;
+    const uiStatus: "PASSED" | "FAILED" | "UNVERIFIED" | "ESCALATED" =
       verdict.status === "VERIFIED"
         ? "PASSED"
+        : isEscalated
+        ? "ESCALATED"
         : verdict.status === "FAILED"
         ? "FAILED"
         : "UNVERIFIED";
@@ -196,6 +200,9 @@ export class VerificationPipeline {
       network: "Stellar Testnet",
       chainId: 0,
       status: uiStatus,
+      escalated: isEscalated,
+      ...(escalatedAt ? { escalatedAt } : {}),
+      locked: isEscalated,
       quorum: "Stellar Horizon + Deterministic Kernel",
       latencyMs: 18,
       attempts: [

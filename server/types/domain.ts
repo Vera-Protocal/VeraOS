@@ -147,13 +147,16 @@ export interface VerificationRecord {
   workerName?: string;
   network?: string;
   chainId?: number;
-  status?: "PENDING" | "RUNNING" | "PASSED" | "FAILED" | "UNVERIFIED" | "ERROR";
+  status?: "PENDING" | "RUNNING" | "PASSED" | "FAILED" | "UNVERIFIED" | "ERROR" | "ESCALATED";
+  escalated?: boolean;
+  escalatedAt?: string;
+  locked?: boolean;
   quorum?: string;
   latencyMs?: number;
   attempts?: Array<{
     attemptNumber: number;
     timestamp: string;
-    status: "PENDING" | "RUNNING" | "PASSED" | "FAILED" | "UNVERIFIED" | "ERROR";
+    status: "PENDING" | "RUNNING" | "PASSED" | "FAILED" | "UNVERIFIED" | "ERROR" | "ESCALATED";
     summary: string;
     detailedReason: string;
     workerClaims: Array<{
