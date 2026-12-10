@@ -98,8 +98,8 @@ export class ClaimExtractor {
 
       // Check recipient address (supports Stellar G-addresses or 0x-addresses)
       const recipMatch =
-        trimmed.match(/\b(?:recipient|to)\s+([G][A-Z0-9]{55}|0x[a-fA-F0-9.]+)\b/i) ||
-        trimmed.match(/\b([G][A-Z0-9]{55})\b/);
+        trimmed.match(/\b(?:recipient|to)\s+([M][A-Z0-9]{68}|[G][A-Z0-9]{55}|0x[a-fA-F0-9.]+)\b/i) ||
+        trimmed.match(/\b([M][A-Z0-9]{68}|[G][A-Z0-9]{55})\b/);
       const recipient = recipMatch ? recipMatch[1] : undefined;
 
       const txReq = requirements.find((r) => r.type === "transaction");

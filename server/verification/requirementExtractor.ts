@@ -123,21 +123,27 @@ export class RequirementExtractor {
       const token = paymentMatch[2].toUpperCase();
 
       const recipMatch =
-        trimmed.match(/\b(?:recipient|to)\s+([G][A-Z0-9]{55}|0x[a-fA-F0-9]{40})\b/i) ||
-        trimmed.match(/\b([G][A-Z0-9]{55})\b/);
+        trimmed.match(/\b(?:recipient|to)\s+([M][A-Z0-9]{68}|[G][A-Z0-9]{55}|0x[a-fA-F0-9]{40})\b/i) ||
+        trimmed.match(/\b([M][A-Z0-9]{68}|[G][A-Z0-9]{55})\b/);
       const recipient = recipMatch ? recipMatch[1] : undefined;
+
+      const memoMatch =
+        trimmed.match(/\b(?:with\s+)?(?:memo(?:_(?:text|id))?)\s*(?::|=)?\s*["']([^"']+)["']/i) ||
+        trimmed.match(/\b(?:with\s+)?(?:memo(?:_(?:text|id))?)\s*(?::|=|\s)\s*([A-Za-z0-9_.\-/:]+)\b/i);
+      const memo = memoMatch ? memoMatch[1].trim() : undefined;
 
       requirements.push({
         id: `r${reqIndex++}`,
         description: recipient
-          ? `Payment must equal ${amount} ${token} to ${recipient}`
-          : `Payment must equal ${amount} ${token}`,
+          ? `Payment must equal ${amount} ${token} to ${recipient}${memo ? ` (memo: ${memo})` : ""}`
+          : `Payment must equal ${amount} ${token}${memo ? ` (memo: ${memo})` : ""}`,
         type: "transaction",
         operator: "eq",
         expected: {
           amount,
           token,
           ...(recipient ? { recipient } : {}),
+          ...(memo ? { memo } : {}),
         },
         status: "pending",
       });
