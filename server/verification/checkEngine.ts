@@ -12,6 +12,10 @@ import {
   consensusProvider as defaultConsensusProvider,
   type ConsensusEvidenceResult,
 } from "./evidenceProviders/consensusProvider.js";
+import {
+  evaluateStellarNetworkGuardrail,
+  type NetworkProbeFn,
+} from "./stellarNetworkGuardrail.js";
 
 export interface CheckEngineResult {
   requirements: Requirement[];
@@ -22,9 +26,11 @@ export interface CheckEngineResult {
 
 export class CheckEngine {
   private customConsensusProvider?: ConsensusProvider;
+  private networkProbe?: NetworkProbeFn;
 
-  constructor(customConsensusProvider?: ConsensusProvider) {
+  constructor(customConsensusProvider?: ConsensusProvider, networkProbe?: NetworkProbeFn) {
     this.customConsensusProvider = customConsensusProvider;
+    this.networkProbe = networkProbe;
   }
 
   async executeChecks(
@@ -70,6 +76,24 @@ export class CheckEngine {
           finalExplanation = `${detResult.explanation}\n${consensusRes.explanation}`;
         } else if (consensusRes.quorumReached && finalStatus === "passed") {
           finalExplanation = `${detResult.explanation}\n${consensusRes.explanation}`;
+        }
+      }
+
+      // Stellar Mainnet vs Testnet safety guardrail
+      const guardrail = await evaluateStellarNetworkGuardrail(
+        req,
+        claims,
+        context,
+        detResult.evidence,
+        this.networkProbe
+      );
+      if (guardrail?.mismatch) {
+        finalStatus = "failed";
+        finalObserved = `Network mismatch (expected ${guardrail.expectedNetwork}, observed ${guardrail.observedNetwork})`;
+        finalExplanation = `${guardrail.reason} ${guardrail.remediationHint}`;
+        if (guardrail.evidence) {
+          allEvidence.push(guardrail.evidence);
+          evidenceIds.push(guardrail.evidence.id);
         }
       }
 

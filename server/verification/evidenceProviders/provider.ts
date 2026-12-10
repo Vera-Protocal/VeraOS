@@ -14,6 +14,8 @@ export interface VerificationContext {
   task: string;
   workerOutput: string;
   options?: {
+    stellarNetwork?: "mainnet" | "testnet";
+    networkPassphrase?: string;
     deterministicOverride?: {
       actualPaymentAmount?: number;
       actualPaymentToken?: string;
