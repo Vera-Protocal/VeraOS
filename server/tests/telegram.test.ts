@@ -619,4 +619,198 @@ test("Telegram Bot Invite Gating: Uninvited user callback query is rejected", as
   assert.ok(res.reply?.includes("Access restricted"), "Must block uninvited callback query");
 });
 
+// =========================================================================
+// PART 5: /balance STELLAR HORIZON LOOKUP TESTS
+// =========================================================================
+
+test("Telegram Bot: /balance validates missing, malformed, and unsupported network arguments", async () => {
+  const missingRes = await bot.handleUpdate({
+    update_id: 90,
+    message: {
+      message_id: 990,
+      from: { id: 1001, first_name: "Alice" },
+      chat: { id: 1001, type: "private" },
+      date: Math.floor(Date.now() / 1000),
+      text: "/balance",
+    },
+  });
+  assert.equal(missingRes.handled, true);
+  assert.ok(missingRes.reply?.includes("Usage: /balance <stellar_public_key>"));
+
+  const invalidKeyRes = await bot.handleUpdate({
+    update_id: 91,
+    message: {
+      message_id: 991,
+      from: { id: 1001, first_name: "Alice" },
+      chat: { id: 1001, type: "private" },
+      date: Math.floor(Date.now() / 1000),
+      text: "/balance NOT_A_STELLAR_KEY",
+    },
+  });
+  assert.equal(invalidKeyRes.handled, true);
+  assert.ok(invalidKeyRes.reply?.includes("Invalid Stellar public key"));
+
+  const badNetworkRes = await bot.handleUpdate({
+    update_id: 92,
+    message: {
+      message_id: 992,
+      from: { id: 1001, first_name: "Alice" },
+      chat: { id: 1001, type: "private" },
+      date: Math.floor(Date.now() / 1000),
+      text: `/balance ${RECIPIENT_ADDRESS} devnet`,
+    },
+  });
+  assert.equal(badNetworkRes.handled, true);
+  assert.ok(badNetworkRes.reply?.includes("Unsupported network"));
+});
+
+test("Telegram Bot: /balance queries mocked Horizon and formats XLM, USDC, and Testnet/Mainnet explorer links", async () => {
+  const originalFetch = globalThis.fetch;
+  const requestedUrls: string[] = [];
+
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    requestedUrls.push(url);
+
+    if (url === `https://horizon-testnet.stellar.org/accounts/${RECIPIENT_ADDRESS}`) {
+      return new Response(
+        JSON.stringify({
+          account_id: RECIPIENT_ADDRESS,
+          balances: [
+            { asset_type: "native", balance: "142.5000000" },
+            {
+              asset_type: "credit_alphanum4",
+              asset_code: "USDC",
+              asset_issuer: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+              balance: "25.7500000",
+            },
+            {
+              asset_type: "credit_alphanum4",
+              asset_code: "EURC",
+              asset_issuer: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+              balance: "10.0000000",
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+
+    if (url === `https://horizon.stellar.org/accounts/${RECIPIENT_ADDRESS}`) {
+      return new Response(
+        JSON.stringify({
+          account_id: RECIPIENT_ADDRESS,
+          balances: [{ asset_type: "native", balance: "50.0000000" }],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+
+    return originalFetch(input, init);
+  }) as typeof fetch;
+
+  try {
+    // 1. Default Testnet lookup
+    const testnetRes = await bot.handleUpdate({
+      update_id: 93,
+      message: {
+        message_id: 993,
+        from: { id: 1001, first_name: "Alice" },
+        chat: { id: 1001, type: "private" },
+        date: Math.floor(Date.now() / 1000),
+        text: `/balance ${RECIPIENT_ADDRESS}`,
+      },
+    });
+
+    assert.equal(testnetRes.handled, true);
+    assert.ok(testnetRes.reply?.includes("Stellar Testnet"), "Must display Stellar Testnet label");
+    assert.ok(testnetRes.reply?.includes(RECIPIENT_ADDRESS), "Must include account address");
+    assert.ok(testnetRes.reply?.includes("142.50 XLM"), "Must format XLM balance");
+    assert.ok(testnetRes.reply?.includes("25.75 USDC"), "Must format USDC balance");
+    assert.ok(testnetRes.reply?.includes("10.00 EURC"), "Must include additional credit assets");
+
+    const testnetMsg = bot.sentMessages[bot.sentMessages.length - 1];
+    const testnetExplorerBtn = testnetMsg.replyMarkup?.inline_keyboard.flat().find((b) => b.text === "View on Stellar Explorer");
+    assert.equal(testnetExplorerBtn?.url, `https://stellar.expert/explorer/testnet/account/${RECIPIENT_ADDRESS}`);
+
+    // 2. Explicit Mainnet lookup without USDC trustline
+    const mainnetRes = await bot.handleUpdate({
+      update_id: 94,
+      message: {
+        message_id: 994,
+        from: { id: 1001, first_name: "Alice" },
+        chat: { id: 1001, type: "private" },
+        date: Math.floor(Date.now() / 1000),
+        text: `/balance ${RECIPIENT_ADDRESS} mainnet`,
+      },
+    });
+
+    assert.equal(mainnetRes.handled, true);
+    assert.ok(mainnetRes.reply?.includes("Stellar Mainnet"), "Must display Stellar Mainnet label");
+    assert.ok(mainnetRes.reply?.includes("50.00 XLM"), "Must format Mainnet XLM balance");
+    assert.ok(mainnetRes.reply?.includes("0.00 USDC (no trustline)"), "Must indicate missing USDC trustline");
+
+    const mainnetMsg = bot.sentMessages[bot.sentMessages.length - 1];
+    const mainnetExplorerBtn = mainnetMsg.replyMarkup?.inline_keyboard.flat().find((b) => b.text === "View on Stellar Explorer");
+    assert.equal(mainnetExplorerBtn?.url, `https://stellar.expert/explorer/public/account/${RECIPIENT_ADDRESS}`);
+
+    assert.ok(
+      requestedUrls.includes(`https://horizon-testnet.stellar.org/accounts/${RECIPIENT_ADDRESS}`),
+      "Must query Testnet Horizon endpoint"
+    );
+    assert.ok(
+      requestedUrls.includes(`https://horizon.stellar.org/accounts/${RECIPIENT_ADDRESS}`),
+      "Must query Mainnet Horizon endpoint"
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Telegram Bot: /balance handles 404 unfunded accounts and Horizon outages gracefully", async () => {
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = (async () => new Response(JSON.stringify({ status: 404, title: "Resource Missing" }), { status: 404 })) as typeof fetch;
+
+  try {
+    const notFoundRes = await bot.handleUpdate({
+      update_id: 95,
+      message: {
+        message_id: 995,
+        from: { id: 1001, first_name: "Alice" },
+        chat: { id: 1001, type: "private" },
+        date: Math.floor(Date.now() / 1000),
+        text: `/balance ${RECIPIENT_ADDRESS}`,
+      },
+    });
+
+    assert.equal(notFoundRes.handled, true);
+    assert.ok(notFoundRes.reply?.includes("Account not found on Stellar Testnet"));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  globalThis.fetch = (async () => {
+    throw new Error("ECONNREFUSED");
+  }) as typeof fetch;
+
+  try {
+    const networkErrRes = await bot.handleUpdate({
+      update_id: 96,
+      message: {
+        message_id: 996,
+        from: { id: 1001, first_name: "Alice" },
+        chat: { id: 1001, type: "private" },
+        date: Math.floor(Date.now() / 1000),
+        text: `/balance ${RECIPIENT_ADDRESS}`,
+      },
+    });
+
+    assert.equal(networkErrRes.handled, true);
+    assert.ok(networkErrRes.reply?.includes("Horizon lookup unavailable"));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 
