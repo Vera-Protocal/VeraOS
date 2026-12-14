@@ -1,7 +1,24 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { readFileSync } from "node:fs";
 import handler from "../../api/entry.js";
+
+test("Vercel configuration enforces a scoped browser security policy", () => {
+  const config = JSON.parse(readFileSync(new URL("../../vercel.json", import.meta.url), "utf8"));
+  const headers = config.headers.find((route: { source: string }) => route.source === "/(.*)")?.headers;
+  assert.ok(headers, "security headers must cover every route");
+  const header = (name: string) => headers.find((item: { key: string }) => item.key === name)?.value;
+  const csp = header("Content-Security-Policy");
+  assert.ok(csp, "the policy must be enforced, not report-only");
+  assert.match(csp, /script-src 'self'(?:;|$)/);
+  assert.match(csp, /connect-src [^;]*https:\/\/\*\.supabase\.co/);
+  assert.match(csp, /font-src [^;]*https:\/\/fonts\.gstatic\.com/);
+  for (const directive of ["frame-ancestors 'none'", "base-uri 'self'", "object-src 'none'"]) {
+    assert.ok(csp.includes(directive), `${directive} must be enforced`);
+  }
+  assert.ok(header("Permissions-Policy"));
+});
 
 function createMockReqRes(options: {
   method?: string;

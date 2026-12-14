@@ -124,3 +124,11 @@ curl -X POST "https://api.telegram.org/bot8989264156:AAGOcGNgV83w3rt5jIMpq-kErxd
      https://t.me/VeraOS_Layer_bot?start=invite_VERA-OFFICIAL
      ```
    - Send `/verify` or test a task verification.
+
+## Browser security headers
+
+`vercel.json` applies an enforced Content Security Policy and a Permissions Policy to all routes. Scripts are limited to the deployed origin, while styles and fonts allow the Google Fonts hosts used by `index.html`. Browser connections allow the same origin, Supabase (including realtime WebSockets), and the named Stellar testnet endpoints. Images allow the deployment, data URLs, Supabase storage and Google profile images. External links such as Google OAuth and Stellar Explorer are navigations, not `connect-src` requests.
+
+Review this policy when changing font, image, authentication or RPC providers. In particular, a new Supabase or Stellar endpoint must be checked against the actual network requests before deployment. Vite's local development server is outside Vercel and uses its own HMR behavior; this header applies to Vercel responses. The script policy intentionally does not include `unsafe-inline` or `unsafe-eval`; styles retain `unsafe-inline` for current component styles. Camera, microphone and geolocation are disabled because the current web UI does not use them.
+
+Run `npm test`, `npm run lint`, `npx tsc -b` and `npm run build`, then inspect a Vercel preview in browser developer tools for CSP violations. Exercise Google sign-in, profile image loading, Supabase data and live updates, and the links to Stellar Explorer. Header configuration tests cannot prove that every browser flow works in a deployed environment.
