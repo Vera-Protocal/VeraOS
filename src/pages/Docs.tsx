@@ -245,6 +245,7 @@ export const Docs: React.FC = () => {
             </span>
             <input
               type="text"
+              aria-label="Search documentation"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search documentation..."
