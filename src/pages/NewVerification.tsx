@@ -178,10 +178,14 @@ export const NewVerification: React.FC = () => {
         {/* Step 1: Agent & Original request */}
         <div className="flex flex-col gap-4 pb-6 border-b border-[#E8E4DC]">
           <div>
-            <label className="block text-xs font-semibold text-[#191513] uppercase tracking-wider mb-1.5">
+            <label
+              htmlFor="verification-agent"
+              className="block text-xs font-semibold text-[#191513] uppercase tracking-wider mb-1.5"
+            >
               1. Agent
             </label>
             <select
+              id="verification-agent"
               value={selectedAgent}
               onChange={(e) => setSelectedAgent(e.target.value)}
               className="w-full sm:max-w-md px-3.5 py-2.5 rounded-xl bg-[#FAF8F5] border border-[#E8E4DC] text-sm text-[#191513] focus:outline-none focus:border-[#181311] transition-colors"
@@ -278,6 +282,7 @@ export const NewVerification: React.FC = () => {
             <input
               type="file"
               multiple
+              aria-label="Attach receipt, log, or API payload files"
               onChange={handleFileUpload}
               className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
             />
