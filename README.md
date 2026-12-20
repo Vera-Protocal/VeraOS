@@ -275,6 +275,8 @@ All contributions matter — documentation, tests, code reviews, and feature dev
 - [REST API Reference](./docs/API_REFERENCE.md)
 - [Technical Roadmap & Backlog](./docs/CONTRIBUTOR_ROADMAP.md)
 - [Demo Script & Video Narration](./docs/DEMO_SCRIPT.md)
+- [ElizaOS Stellar Agent Example](./examples/elizaos-stellar-agent/README.md)
+- [LangGraph Audit Agent Example](./examples/langgraph-audit-agent/README.md)
 
 ---
 

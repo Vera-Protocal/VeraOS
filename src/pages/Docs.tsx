@@ -817,7 +817,7 @@ const verifiedDestination = paymentOp.to;`}
                   </h3>
                 </div>
                 <p className="text-xs text-[#6B635B]">
-                  Wrap any ElizaOS agent action with automatic Vera verification:
+                  Wrap any ElizaOS agent action with automatic Vera verification. Runnable mock and Stellar Testnet scripts live in <code>examples/elizaos-stellar-agent/</code> and <code>examples/langgraph-audit-agent/</code>:
                 </p>
 
                 <CodeBlock
