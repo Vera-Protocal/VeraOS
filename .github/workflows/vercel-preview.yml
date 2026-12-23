@@ -75,7 +75,7 @@ jobs:
 
       - name: Record Active Preview Deployment on GitHub
         if: steps.check_secrets.outputs.configured == 'true' && steps.deploy.outputs.url != ''
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         with:
           script: |
             const { data: deployment } = await github.rest.repos.createDeployment({
