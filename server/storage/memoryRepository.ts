@@ -1,5 +1,6 @@
 import type { VerificationRecord } from "../types/domain.js";
 import type { VerificationRepository } from "./repository.js";
+import { sanitizeVerificationRecordForStorage } from "../security/redact.js";
 
 
 
@@ -8,17 +9,19 @@ export class MemoryVerificationRepository implements VerificationRepository {
 
   constructor(initialRecords: VerificationRecord[] = []) {
     for (const record of initialRecords) {
-      this.records.set(record.id, record);
-      if (record.displayId) {
-        this.records.set(record.displayId, record);
+      const sanitized = sanitizeVerificationRecordForStorage(record);
+      this.records.set(sanitized.id, sanitized);
+      if (sanitized.displayId) {
+        this.records.set(sanitized.displayId, sanitized);
       }
     }
   }
 
   async create(record: VerificationRecord): Promise<void> {
-    this.records.set(record.id, record);
-    if (record.displayId) {
-      this.records.set(record.displayId, record);
+    const sanitized = sanitizeVerificationRecordForStorage(record);
+    this.records.set(sanitized.id, sanitized);
+    if (sanitized.displayId) {
+      this.records.set(sanitized.displayId, sanitized);
     }
   }
 
@@ -59,9 +62,10 @@ export class MemoryVerificationRepository implements VerificationRepository {
   }
 
   async update(record: VerificationRecord): Promise<void> {
-    this.records.set(record.id, record);
-    if (record.displayId) {
-      this.records.set(record.displayId, record);
+    const sanitized = sanitizeVerificationRecordForStorage(record);
+    this.records.set(sanitized.id, sanitized);
+    if (sanitized.displayId) {
+      this.records.set(sanitized.displayId, sanitized);
     }
   }
 

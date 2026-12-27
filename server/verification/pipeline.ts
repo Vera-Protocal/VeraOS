@@ -12,6 +12,7 @@ import { checkEngine } from "./checkEngine.js";
 import { verdictEngine } from "./verdictEngine.js";
 import { remediationEngine } from "./remediationEngine.js";
 import type { VerificationContext } from "./evidenceProviders/provider.js";
+import { sanitizeVerificationRecordForStorage } from "../security/redact.js";
 
 
 
@@ -213,7 +214,7 @@ export class VerificationPipeline {
       ],
     };
 
-    return record;
+    return sanitizeVerificationRecordForStorage(record);
   }
 }
 
