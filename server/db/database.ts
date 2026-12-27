@@ -3,6 +3,8 @@
  * Supports Cloudflare D1 (SQLite) with automatic migration and resilient storage fallback.
  */
 
+import { sanitizeStoredVerificationForStorage } from "../security/redact.js";
+
 export interface InvitedUser {
   id: string;
   telegram_id: string;
@@ -649,7 +651,8 @@ export class VeraDatabase {
 
   // --- 3. Verifications ---
 
-  async saveVerification(record: StoredVerification): Promise<void> {
+  async saveVerification(rawRecord: StoredVerification): Promise<void> {
+    const record = sanitizeStoredVerificationForStorage(rawRecord);
     if (this.d1) {
       try {
         const query = `
