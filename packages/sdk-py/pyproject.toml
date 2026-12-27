@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "veraos"
+version = "0.1.0"
+description = "Official Python SDK for VeraOS — the verification layer for AI agents."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+keywords = ["veraos", "ai-agents", "verification", "stellar", "langchain", "crewai", "pydantic"]
+dependencies = [
+  "httpx>=0.27.0",
+  "pydantic>=2.7.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.0.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/Vera-Protocal/VeraOS"
+Repository = "https://github.com/Vera-Protocal/VeraOS"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["veraos*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
