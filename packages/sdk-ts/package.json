@@ -1,0 +1,42 @@
+{
+  "name": "@veraos/sdk",
+  "version": "0.1.0",
+  "description": "Official TypeScript SDK for VeraOS — the verification layer for AI agents.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsx --test test/client.test.ts"
+  },
+  "keywords": [
+    "veraos",
+    "ai-agents",
+    "verification",
+    "stellar",
+    "soroban",
+    "elizaos",
+    "langchain",
+    "sdk"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Vera-Protocal/VeraOS.git",
+    "directory": "packages/sdk-ts"
+  }
+}
