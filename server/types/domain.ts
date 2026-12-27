@@ -7,6 +7,7 @@ export type RequirementType =
   | "category"
   | "ecosystem"
   | "transaction"
+  | "soroban_event"
   | "trade"
   | "slippage"
   | "log_audit"

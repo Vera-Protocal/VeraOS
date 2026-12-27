@@ -1,6 +1,7 @@
 import type { Requirement, WorkerClaim, Evidence, CheckStatus } from "../../types/domain.js";
 import type { EvidenceProvider, EvidenceResult, VerificationContext } from "./provider.js";
 import { stellarRpcProvider } from "./stellarRpcProvider.js";
+import { sorobanEventProvider } from "./sorobanEventProvider.js";
 import { webProvider } from "./webProvider.js";
 import { logEvidenceProvider } from "./logEvidenceProvider.js";
 
@@ -14,6 +15,7 @@ export class DeterministicProvider implements EvidenceProvider {
       "category",
       "threshold",
       "transaction",
+      "soroban_event",
       "trade",
       "slippage",
       "log_audit",
@@ -32,6 +34,13 @@ export class DeterministicProvider implements EvidenceProvider {
     const output = context.workerOutput;
 
     switch (requirement.type) {
+      // ----------------------------------------------------
+      // Soroban Contract Event Verification (getEvents)
+      // ----------------------------------------------------
+      case "soroban_event": {
+        return sorobanEventProvider.verify(requirement, claims, context);
+      }
+
       // ----------------------------------------------------
       // Trade & Slippage Invariants
       // ----------------------------------------------------
